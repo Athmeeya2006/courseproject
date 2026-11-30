@@ -1,0 +1,212 @@
+#include "scheduler.h"
+
+// appends one formatted piece to a reply's text
+static void text_add(struct buf *text, const char *fmt, ...) {
+	char line[256];
+	va_list ap;
+
+	va_start(ap, fmt);
+	int n = vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	if (n < 0) {
+		text->failed = true;
+		return;
+	}
+	if ((size_t)n >= sizeof(line))
+		n = (int)sizeof(line) - 1;
+	buf_put_raw(text, line, (size_t)n);
+}
+
+static void send_reply(struct conn *c, enum reply_status status, const struct buf *text) {
+	struct buf b;
+
+	buf_init(&b);
+	buf_put_u32(&b, (uint32_t)status);
+	buf_put_bytes(&b, text->data, text->len);
+	if (text->failed || b.failed)
+		log_line("Error: out of memory building a reply for client '%s'", c->user);
+	else
+		conn_send(c, MSG_REPLY, b.data, b.len);
+	buf_free(&b);
+}
+
+static void send_reply_str(struct conn *c, enum reply_status status, const char *s) {
+	struct buf text;
+
+	buf_init(&text);
+	buf_put_raw(&text, s, strlen(s));
+	send_reply(c, status, &text);
+	buf_free(&text);
+}
+
+// the client checked these already, but any program can connect and send a SUBMIT
+static bool submit_valid(const char *path, uint32_t cores, uint32_t ram_mb, uint32_t time_s, uint32_t prio, uint32_t gpus, char *err, size_t err_size) {
+	if (path[0] == '\0') {
+		snprintf(err, err_size, "missing program path");
+		return false;
+	}
+	if (cores < 1 || cores > INT_MAX) {
+		snprintf(err, err_size, "-cores must be at least 1");
+		return false;
+	}
+	if (ram_mb < 1 || ram_mb > INT_MAX) {
+		snprintf(err, err_size, "-ram must be at least 1 MB");
+		return false;
+	}
+	if (time_s < 1 || time_s > INT_MAX) {
+		snprintf(err, err_size, "-time must be at least 1 second");
+		return false;
+	}
+	if (prio < PRIO_HIGHEST || prio > PRIO_LOWEST) {
+		snprintf(err, err_size, "-prio must be %d to %d", PRIO_HIGHEST, PRIO_LOWEST);
+		return false;
+	}
+	if (gpus > INT_MAX) {
+		snprintf(err, err_size, "-gpu is too large");
+		return false;
+	}
+
+	// a name without '/' is a command the worker finds in its PATH, so there is no file to check
+	if (strchr(path, '/') == NULL)
+		return true;
+
+	// the client sends full paths; a relative one would depend on the folder the scheduler started in
+	if (path[0] != '/') {
+		snprintf(err, err_size, "the program path must be absolute");
+		return false;
+	}
+	struct stat st;
+	if (stat(path, &st) < 0) {
+		snprintf(err, err_size, "cannot open the program: %s", strerror(errno));
+		return false;
+	}
+	if (!S_ISREG(st.st_mode)) {
+		snprintf(err, err_size, "the program is not a regular file");
+		return false;
+	}
+	// the scheduler reads the file to send it to the worker
+	if (access(path, R_OK) < 0) {
+		snprintf(err, err_size, "the scheduler cannot read the program: %s", strerror(errno));
+		return false;
+	}
+	return true;
+}
+
+void cmd_submit(struct conn *c, struct reader *r) {
+	char path[PATH_MAX];
+
+	reader_str(r, path, sizeof(path));
+	uint32_t cores = reader_u32(r);
+	uint32_t ram_mb = reader_u32(r);
+	uint32_t time_s = reader_u32(r);
+	uint32_t prio = reader_u32(r);
+	uint32_t gpus = reader_u32(r);
+	if (r->failed) {
+		log_line("Closing connection from client '%s': submit request doesn't parse", c->user);
+		conn_close(c);
+		return;
+	}
+
+	char err[128];
+	if (!submit_valid(path, cores, ram_mb, time_s, prio, gpus, err, sizeof(err))) {
+		log_line("Rejected job from %s: %s", c->user, err);
+		send_reply_str(c, REPLY_ERROR, err);
+		return;
+	}
+
+	if (jobs_queued() >= JOB_QUEUE_MAX) {
+		log_line("Rejected job from %s: the queue is full (%d jobs)", c->user, JOB_QUEUE_MAX);
+		send_reply_str(c, REPLY_QUEUE_FULL, "The job queue is full. Try again later.");
+		return;
+	}
+
+	struct job *j = job_add();
+	if (j == NULL) {
+		log_line("Error: out of memory adding a job for %s", c->user);
+		send_reply_str(c, REPLY_ERROR, "the scheduler is out of memory");
+		return;
+	}
+	j->state = JOB_QUEUED;
+	strcpy(j->user, c->user);
+	strcpy(j->path, path);
+	j->cores = (int)cores;
+	j->ram_mb = (int)ram_mb;
+	j->time_s = (int)time_s;
+	j->prio = (int)prio;
+	j->gpus = (int)gpus;
+	j->eff_prio = j->prio;
+	j->queued_ms = now_ms();
+	log_line("Job %d SUBMITTED by %s", j->id, j->user);
+	schedule_soon();
+
+	char id[16];
+	snprintf(id, sizeof(id), "%d", j->id);
+	send_reply_str(c, REPLY_OK, id);
+}
+
+// any user may ask about any job; status shows whose it is
+void cmd_status(struct conn *c, struct reader *r) {
+	uint32_t id = reader_u32(r);
+	if (r->failed) {
+		log_line("Closing connection from client '%s': status request doesn't parse", c->user);
+		conn_close(c);
+		return;
+	}
+
+	struct job *j = NULL;
+	if (id <= INT_MAX)
+		j = job_find((int)id);
+	if (j == NULL) {
+		char err[64];
+		snprintf(err, sizeof(err), "no job with ID %u", id);
+		send_reply_str(c, REPLY_ERROR, err);
+		return;
+	}
+
+	struct buf text;
+	buf_init(&text);
+	text_add(&text, "[Job %d] Status: %s\n", j->id, job_state_name(j->state));
+	text_add(&text, "[Job %d] User: %s\n", j->id, j->user);
+	if (j->worker_id == 0)
+		text_add(&text, "[Job %d] Assigned to: None", j->id);
+	else
+		text_add(&text, "[Job %d] Assigned to: Worker %d", j->id, j->worker_id);
+	send_reply(c, REPLY_OK, &text);
+	buf_free(&text);
+}
+
+// DEAD workers are listed too, so you can see which ones died
+void cmd_nodes(struct conn *c) {
+	struct buf text;
+
+	buf_init(&text);
+	text_add(&text, "--- Cluster Status ---\n");
+	text_add(&text, "%-6s%-11s%-20s%-18s%-18s%s\n", "ID", "Status", "Cores (Free/Total)", "RAM (Free/Total)", "GPU (Free/Total)", "Jobs");
+
+	// in ID order: a reused table slot is out of order otherwise
+	int last_id = 0;
+	for (;;) {
+		struct worker *w = NULL;
+		for (int i = 0; i < MAX_WORKERS; i++) {
+			if (workers[i].used && workers[i].id > last_id && (w == NULL || workers[i].id < w->id))
+				w = &workers[i];
+		}
+		if (w == NULL)
+			break;
+		last_id = w->id;
+
+		char cores[32];
+		char ram[32];
+		char gpus[32];
+		snprintf(cores, sizeof(cores), "%d / %d", w->free_cores, w->cores);
+		snprintf(ram, sizeof(ram), "%d / %d", w->free_ram_mb, w->ram_mb);
+		snprintf(gpus, sizeof(gpus), "%d / %d", w->free_gpus, w->gpus);
+		text_add(&text, "%-6d%-11s%-20s%-18s%-18s%d\n", w->id, worker_state_name(w->state), cores, ram, gpus, w->running_jobs);
+	}
+	if (last_id == 0)
+		text_add(&text, "(no workers)\n");
+
+	text_add(&text, "----------------------");
+	send_reply(c, REPLY_OK, &text);
+	buf_free(&text);
+}

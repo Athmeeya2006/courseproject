@@ -3,14 +3,14 @@
 
 // SCHED_FIFO is defined in sched.h
 enum sched_algorithm {
-    ALGO_FIFO,
-    ALGO_PRIORITY,
+	ALGO_FIFO,
+	ALGO_PRIORITY,
 };
 
 struct config {
-    int port;
-    enum sched_algorithm algorithm;
-    int discovery_port;
+	int port;
+	enum sched_algorithm algorithm;
+	int discovery_port;
 };
 
 bool config_parse(int argc, char *argv[], struct config *cfg);

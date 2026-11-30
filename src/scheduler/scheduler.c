@@ -1,50 +1,78 @@
 #include "scheduler.h"
 
-int main(int argc, char *argv[])
-{
-    struct config cfg;
+int main(int argc, char *argv[]) {
+	struct config cfg;
 
-    if (!config_parse(argc, argv, &cfg)) {
-        config_usage(argv[0]);
-        return 1;
-    }
+	if (!config_parse(argc, argv, &cfg)) {
+		config_usage(argv[0]);
+		return 1;
+	}
 
-    /* A peer closing its socket must give us EPIPE, not kill the scheduler. */
-    signal(SIGPIPE, SIG_IGN);
-    log_set_tag("SCHEDULER");
+	// a peer closing its socket must give us EPIPE, not kill the scheduler
+	signal(SIGPIPE, SIG_IGN);
+	log_set_tag("SCHEDULER");
 
-    int listen_fd = server_listen(cfg.port);
-    if (listen_fd < 0) {
-        log_line("Error: cannot listen on TCP port %d: %s", cfg.port, strerror(errno));
-        return 1;
-    }
-    log_line("Started on port %d. Algorithm: %s", cfg.port, sched_algorithm_name(cfg.algorithm));
+	int listen_fd = server_listen(cfg.port);
+	if (listen_fd < 0) {
+		log_line("Error: cannot listen on TCP port %d: %s", cfg.port, strerror(errno));
+		return 1;
+	}
+	log_line("Started on port %d. Algorithm: %s", cfg.port, sched_algorithm_name(cfg.algorithm));
 
-    int disc_fd = discovery_responder_open(cfg.discovery_port);
-    if (disc_fd < 0) {
-        log_line("Error: cannot open discovery responder on UDP port %d: %s",
-                 cfg.discovery_port, strerror(errno));
-        close(listen_fd);
-        return 1;
-    }
-    log_line("Discovery responder listening on UDP port %d.", cfg.discovery_port);
-    log_line("Listening for incoming connections...");
+	int disc_fd = responder_open(cfg.discovery_port);
+	if (disc_fd < 0) {
+		log_line("Error: cannot open discovery responder on UDP port %d: %s", cfg.discovery_port, strerror(errno));
+		close(listen_fd);
+		return 1;
+	}
+	log_line("Discovery responder listening on UDP port %d.", cfg.discovery_port);
+	log_line("Listening for incoming connections...");
 
-    // todo (Part 2B): accept workers/clients on listen_fd
-    for (;;) {
-        struct pollfd pfd = { .fd = disc_fd, .events = POLLIN, .revents = 0 };
+	for (;;) {
+		struct pollfd pfds[2 + MAX_CONNECTIONS];
+		struct conn *owner[2 + MAX_CONNECTIONS] = {0};
+		int n = 2;
 
-        if (poll(&pfd, 1, -1) < 0) {
-            if (errno == EINTR)
-                continue;
-            log_line("Error: poll failed: %s", strerror(errno));
-            break;
-        }
-        if (pfd.revents & POLLIN)
-            discovery_responder_handle(disc_fd, cfg.port);
-    }
+		memset(pfds, 0, sizeof(pfds));
+		pfds[0].fd = listen_fd;
+		pfds[0].events = POLLIN;
+		pfds[1].fd = disc_fd;
+		pfds[1].events = POLLIN;
+		for (int i = 0; i < MAX_CONNECTIONS; i++) {
+			if (conns[i].used) {
+				pfds[n].fd = conns[i].fd;
+				pfds[n].events = POLLIN;
+				if (conns[i].out.len > 0)
+					pfds[n].events = POLLIN | POLLOUT;
+				owner[n] = &conns[i];
+				n++;
+			}
+		}
 
-    close(disc_fd);
-    close(listen_fd);
-    return 1;
+		if (poll(pfds, (nfds_t)n, schedule_timeout_ms()) < 0) {
+			if (errno == EINTR)
+				continue;
+			log_line("Error: poll failed: %s", strerror(errno));
+			break;
+		}
+
+		if (pfds[0].revents & POLLIN)
+			conn_accept(listen_fd);
+		if (pfds[1].revents & POLLIN)
+			responder_handle(disc_fd, cfg.port);
+		for (int k = 2; k < n; k++) {
+			struct conn *c = owner[k];
+
+			if (pfds[k].revents & POLLOUT)
+				conn_write(c);
+			if (c->used && (pfds[k].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)))
+				conn_read(c);
+		}
+
+		schedule_run_if_due(cfg.algorithm);
+	}
+
+	close(disc_fd);
+	close(listen_fd);
+	return 1;
 }

@@ -1,16 +1,19 @@
 #ifndef SCHEDULER_H
 #define SCHEDULER_H
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <signal.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 #include "common.h"
+
+#include "commands.h"
 #include "config.h"
-#include "model.h"
+#include "conn.h"
+#include "handle.h"
+#include "jobs.h"
+#include "responder.h"
+#include "schedule.h"
 #include "server.h"
+#include "workers.h"
 
 #endif
