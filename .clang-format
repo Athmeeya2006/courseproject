@@ -1,0 +1,54 @@
+# .clang-format  (requires clang-format 18 or newer, for .clang-format-ignore)
+---
+Language: Cpp                 # "Cpp" also covers C files
+BasedOnStyle: LLVM
+
+# --- Line endings --------------------------------------------------------
+LineEnding: LF                # Linux line endings, always
+InsertNewlineAtEOF: true      # every file ends with a newline
+
+# --- Indentation: real tabs, 4 wide --------------------------------------
+UseTab: AlignWithSpaces       # tabs to indent, spaces to line things up
+IndentWidth: 4
+TabWidth: 4
+ContinuationIndentWidth: 4
+IndentCaseLabels: false       # `case` lines up with `switch`
+IndentPPDirectives: None      # #if / #define stay at column 0
+
+# --- Line length ---------------------------------------------------------
+ColumnLimit: 0                # no limit: keeps your own line breaks
+
+# --- Braces: always on the same line --------------------------------------
+# Functions, if/for/while and struct all keep { on the same line.
+BreakBeforeBraces: Attach
+
+# --- Pointers: int *p ----------------------------------------------------
+PointerAlignment: Right
+DerivePointerAlignment: false
+
+# --- Comments ------------------------------------------------------------
+SpacesInLineCommentPrefix:    # "//comment" becomes "// comment"
+  Minimum: 1
+  Maximum: -1
+AlignTrailingComments: true   # line up comments at the end of lines
+ReflowComments: false         # never rewrap comment text
+
+# --- One-liners: allowed -------------------------------------------------
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortBlocksOnASingleLine: Always
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortEnumsOnASingleLine: false  # true mangles "enum e { A, B };" when ColumnLimit is 0
+
+# --- Spacing and alignment -----------------------------------------------
+SpaceBeforeParens: ControlStatements   # if (x), while (x), but foo(x)
+AlignConsecutiveMacros: Consecutive    # line up values of adjacent #defines
+AlignConsecutiveAssignments: None
+AlignConsecutiveDeclarations: None
+MaxEmptyLinesToKeep: 1
+
+# --- Includes ------------------------------------------------------------
+SortIncludes: CaseSensitive   # sort #includes alphabetically...
+IncludeBlocks: Preserve       # ...but only within groups split by blank lines
+...
