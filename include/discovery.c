@@ -1,69 +1,68 @@
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include "common.h"
 
-int discovery_responder_open(int udp_port)
-{
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0)
-        return -1;
+static bool read_reply(int fd, struct sched_addr *out) {
+	char msg[64];
+	struct sockaddr_in from;
+	socklen_t from_len = sizeof(from);
 
-    int one = 1;
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) < 0)
-        goto fail;
-#ifdef SO_REUSEPORT
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) < 0)
-        goto fail;
-#endif
+	ssize_t n = recvfrom(fd, msg, sizeof(msg) - 1, 0, (struct sockaddr *)&from, &from_len);
+	if (n < 0)
+		return false;
+	msg[n] = '\0';
 
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    addr.sin_port = htons((uint16_t)udp_port);
+	size_t prefix_len = strlen(DISCOVERY_REPLY_PREFIX);
+	if (strncmp(msg, DISCOVERY_REPLY_PREFIX, prefix_len) != 0)
+		return false;
+	if (!parse_port(msg + prefix_len, &out->port))
+		return false;
 
-    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
-        goto fail;
-    return fd;
+	// the reply only carries the port; the IP is whoever sent it
+	if (inet_ntop(AF_INET, &from.sin_addr, out->host, sizeof(out->host)) == NULL)
+		return false;
 
-fail:;
-    int saved = errno;
-    close(fd);
-    errno = saved;
-    return -1;
+	out->set = true;
+	return true;
 }
 
-void discovery_responder_handle(int fd, int tcp_port)
-{
-    char msg[64];
-    struct sockaddr_in from;
-    socklen_t from_len = sizeof(from);
+bool discovery_find(int udp_port, struct sched_addr *out) {
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0)
+		return false;
 
-    ssize_t n = recvfrom(fd, msg, sizeof(msg) - 1, 0, (struct sockaddr *)&from, &from_len);
-    if (n < 0)
-        return;
-    msg[n] = '\0';
+	int one = 1;
+	if (setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one)) < 0) {
+		close(fd);
+		return false;
+	}
 
-    /* Ignore anything that isn't exactly our request (other teams, stray traffic). */
-    if (strcmp(msg, DISCOVERY_REQUEST) != 0)
-        return;
+	struct sockaddr_in to;
+	memset(&to, 0, sizeof(to));
+	to.sin_family = AF_INET;
+	to.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+	to.sin_port = htons((uint16_t)udp_port);
 
-    char reply[64];
-    int len = snprintf(reply, sizeof(reply), "%s%d", DISCOVERY_REPLY_PREFIX, tcp_port);
-    if (len < 0 || (size_t)len >= sizeof(reply))
-        return;
+	for (int attempt = 0; attempt < DISCOVERY_RETRIES; attempt++) {
+		// a failed send (e.g. no network) still waits out the attempt
+		sendto(fd, DISCOVERY_REQUEST, strlen(DISCOVERY_REQUEST), 0, (struct sockaddr *)&to, sizeof(to));
 
-    char ip[INET_ADDRSTRLEN] = "?";
-    inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
+		long deadline = now_ms() + DISCOVERY_TIMEOUT_MS;
+		long left = DISCOVERY_TIMEOUT_MS;
 
-    if (sendto(fd, reply, (size_t)len, 0, (struct sockaddr *)&from, from_len) < 0) {
-        log_line("Discovery request from %s:%u, reply failed: %s",
-                 ip, (unsigned)ntohs(from.sin_port), strerror(errno));
-        return;
-    }
-    log_line("Discovery request from %s:%u, replied with TCP port %d",
-             ip, (unsigned)ntohs(from.sin_port), tcp_port);
+		while (left > 0) {
+			struct pollfd pfd;
+			pfd.fd = fd;
+			pfd.events = POLLIN;
+			pfd.revents = 0;
+
+			int ready = poll(&pfd, 1, (int)left);
+			if (ready > 0 && read_reply(fd, out)) {
+				close(fd);
+				return true;
+			}
+			left = deadline - now_ms();
+		}
+	}
+
+	close(fd);
+	return false;
 }
