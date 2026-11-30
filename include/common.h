@@ -44,6 +44,7 @@
 #define WORKER_TICK_MS   500  // how often the worker checks on its jobs
 #define HASH_HEX_LEN     64   // a SHA-256 written as hex
 #define OUTPUT_KEEP      (64 * 1024)
+#define FILE_CHUNK       (256 * 1024)
 #define MSG_HEADER_SIZE  8               // u32 type + u32 length
 #define MSG_MAX_PAYLOAD  (1024u * 1024u) // bigger data, like binaries, goes in chunks
 
@@ -56,6 +57,7 @@ struct sched_addr {
 #include "args.h"
 #include "clock.h"
 #include "discovery.h"
+#include "hash.h"
 #include "log.h"
 #include "net.h"
 #include "proto.h"

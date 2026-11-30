@@ -17,6 +17,7 @@ enum msg_type {
 	MSG_JOB_OUTPUT,
 	MSG_JOB_DONE,
 	MSG_EVENT,
+	MSG_JOB_FILE,
 };
 
 // the text of an OK reply to SUBMIT is just the new job ID, e.g. "7"
