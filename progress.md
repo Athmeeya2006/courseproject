@@ -1,0 +1,34 @@
+# Progress
+
+- [x] 2: Scheduler startup
+- [x] 2B: Worker startup
+- [ ] 2C: Scheduler discovery
+  - Not done: testing across machines on Linux and macOS
+- [x] 3: Client login
+- [ ] 3: Client commands, submit flags and events
+  - Not done: `cancel`, `logs`, events
+- [ ] 4A: Concurrency model
+  - Not done: a pass when a job finishes or a heartbeat arrives (those messages don't exist yet)
+- [ ] 4B: Scheduling algorithms
+  - Not done: freeing a worker's resources when its job ends; sending the program file (jobs only reach the worker as `JOB_ASSIGN`)
+- [ ] 4C: Heartbeats and fault tolerance
+- [ ] 4D: Load-aware scheduling
+- [ ] 5A: Isolating and limiting a job
+  - Not done: chown to `nobody`, dropping privileges, the three rlimits, the wall-clock and macOS memory kills (the job folder is done)
+- [ ] 5B: Output capture
+  - Not done: sending output every 500 ms and `JOB_DONE` to the scheduler, deleting the job folder afterwards (output already goes to `output.log`)
+- [ ] 5C: Cancellation
+- [ ] 5D: Live resource telemetry
+- [ ] 5E: Crash diagnosis
+- [ ] 6: Streaming logs
+- [ ] 7: Logging
+  - Not done: logging every worker and job state change and every scheduling decision
+- [ ] 8: Job dependencies and groups
+- [ ] 9: Graceful worker draining
+  - Not done: everything except reading `drain` at the `worker>` prompt, which only says it isn't available yet
+- [ ] 10: Preemptible jobs
+- [ ] 11: Fair-share user quotas
+- [ ] 12: Recurring (cron) jobs
+- [ ] 13: Executable caching
+  - Not done: sending binaries to workers, the worker cache, preferring workers that have the program, the cache size limit
+- [ ] 14: Checkpoints and live job migration
