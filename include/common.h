@@ -43,6 +43,7 @@
 #define WORKER_MAX_JOBS  64   // jobs one worker runs at once
 #define WORKER_TICK_MS   500  // how often the worker checks on its jobs
 #define HASH_HEX_LEN     64   // a SHA-256 written as hex
+#define OUTPUT_KEEP      (64 * 1024)
 #define MSG_HEADER_SIZE  8               // u32 type + u32 length
 #define MSG_MAX_PAYLOAD  (1024u * 1024u) // bigger data, like binaries, goes in chunks
 
