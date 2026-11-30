@@ -29,6 +29,8 @@ int main(int argc, char *argv[]) {
 	log_line("Listening for incoming connections...");
 
 	for (;;) {
+		transfer_pump();
+
 		struct pollfd pfds[2 + MAX_CONNECTIONS];
 		struct conn *owner[2 + MAX_CONNECTIONS] = {0};
 		int n = 2;

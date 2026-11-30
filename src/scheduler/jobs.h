@@ -16,6 +16,9 @@ struct job {
 	int worker_id;  // 0 until it runs
 	char diagnosis[128];
 	struct buf output;
+	bool sending;
+	int file_fd;
+	uint64_t file_left;
 };
 
 struct job *job_add(void);

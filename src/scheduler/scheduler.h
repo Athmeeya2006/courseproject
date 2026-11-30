@@ -14,6 +14,7 @@
 #include "responder.h"
 #include "schedule.h"
 #include "server.h"
+#include "transfer.h"
 #include "workers.h"
 
 #endif

@@ -94,7 +94,7 @@ static void log_choice(const struct job *j, const struct worker *w, const struct
 		log_line("Job %d -> Worker %d (chosen over %d: both run %d jobs, lower ID)", j->id, w->id, runner_up->id, w->running_jobs);
 }
 
-static bool send_assign(struct worker *w, const struct job *j) {
+static bool send_assign(struct worker *w, const struct job *j, const char *hash, uint64_t size) {
 	// a file is sent under its own name; a PATH command is run by name
 	const char *name = strrchr(j->path, '/');
 	if (name == NULL)
@@ -106,9 +106,8 @@ static bool send_assign(struct worker *w, const struct job *j) {
 	buf_init(&b);
 	buf_put_u32(&b, (uint32_t)j->id);
 	buf_put_str(&b, name);
-	// todo (binary transfer): the file's SHA-256 and size, then its chunks; empty and 0 for a PATH command
-	buf_put_str(&b, "");
-	buf_put_u64(&b, 0);
+	buf_put_str(&b, hash);
+	buf_put_u64(&b, size);
 	buf_put_u32(&b, 0); // todo (13): 1 if the worker already has the file
 	buf_put_u32(&b, (uint32_t)j->ram_mb);
 	buf_put_u32(&b, (uint32_t)j->time_s);
@@ -118,12 +117,32 @@ static bool send_assign(struct worker *w, const struct job *j) {
 	return ok;
 }
 
+static void fail_job(struct job *j, const char *reason) {
+	j->state = JOB_FAILED;
+	snprintf(j->diagnosis, sizeof(j->diagnosis), "%s", reason);
+	log_line("Job %d QUEUED -> FAILED (%s)", j->id, reason);
+	conn_event(j->user, "Job %d FAILED. Reason: %s.", j->id, reason);
+}
+
 static void start_job(struct job *j, struct worker *w, const struct worker *runner_up) {
+	char hash[HASH_HEX_LEN + 1] = "";
+	uint64_t size = 0;
+	if (strchr(j->path, '/') != NULL) {
+		char err[128];
+		if (!transfer_open(j, hash, &size, err, sizeof(err))) {
+			fail_job(j, err);
+			return;
+		}
+	}
+
 	log_choice(j, w, runner_up);
-	if (!send_assign(w, j)) {
+	if (!send_assign(w, j, hash, size)) {
+		transfer_stop(j);
 		log_line("Error: could not send job %d to worker %d; it stays QUEUED", j->id, w->id);
 		return;
 	}
+	if (hash[0] != '\0')
+		log_line("Job %d: sending %s (%llu bytes, sha256 %.8s...) -> Worker %d", j->id, j->path, (unsigned long long)size, hash, w->id);
 
 	worker_take(w, j);
 	j->state = JOB_RUNNING;

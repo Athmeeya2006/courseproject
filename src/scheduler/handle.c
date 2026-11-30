@@ -85,6 +85,7 @@ static void handle_job_done(struct conn *c, struct reader *r) {
 		return;
 	}
 
+	transfer_stop(j);
 	worker_release(c->worker, j);
 	strcpy(j->diagnosis, diagnosis);
 	if (completed) {
