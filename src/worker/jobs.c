@@ -56,7 +56,7 @@ static bool make_job_dir(int id, char *dir, size_t dir_size) {
 }
 
 // runs in the child after fork(); never returns
-static void run_child(const char *dir, char *name, int out_fd, int sched_fd) {
+static void run_child(const char *dir, char *name, bool transferred, int out_fd, int sched_fd) {
 	// the job must not read our terminal, and its output goes to output.log
 	int null_fd = open("/dev/null", O_RDONLY);
 	if (null_fd < 0 || dup2(null_fd, STDIN_FILENO) < 0 || dup2(out_fd, STDOUT_FILENO) < 0 || dup2(out_fd, STDERR_FILENO) < 0)
@@ -68,10 +68,12 @@ static void run_child(const char *dir, char *name, int out_fd, int sched_fd) {
 		_exit(126); // like the shell: found, but could not be started
 
 	// todo (5A): chown the folder to nobody, drop privileges, set the rlimits
+	char prog[NAME_MAX + 3];
+	snprintf(prog, sizeof(prog), "%s%s", transferred ? "./" : "", name);
 	char *argv[2];
 	argv[0] = name;
 	argv[1] = NULL;
-	execvp(name, argv);
+	execvp(prog, argv);
 	// still here: the program wasn't found or couldn't run; 127 is the shell's "command not found"
 	_exit(127);
 }
@@ -108,10 +110,21 @@ static void send_output(int sched_fd, struct job *j) {
 	}
 }
 
+static void fail_job(int sched_fd, struct job *j, const char *reason) {
+	prompt_hide();
+	log_line("Error: job %d failed before it started: %s", j->id, reason);
+	send_done(sched_fd, j->id, false, reason);
+	if (j->receiving)
+		close(j->file_fd);
+	char dir[64];
+	snprintf(dir, sizeof(dir), "/tmp/osn_job_%d", j->id);
+	remove_tree(dir);
+	j->used = false;
+}
+
 static bool start_job(struct job *j, int sched_fd) {
 	char dir[64];
-	if (!make_job_dir(j->id, dir, sizeof(dir)))
-		return false;
+	snprintf(dir, sizeof(dir), "/tmp/osn_job_%d", j->id);
 
 	char out_path[96];
 	snprintf(out_path, sizeof(out_path), "%s/output.log", dir);
@@ -136,15 +149,33 @@ static bool start_job(struct job *j, int sched_fd) {
 	}
 	if (pid == 0) {
 		close(log_fd);
-		run_child(dir, j->name, out_fd, sched_fd);
+		run_child(dir, j->name, j->transferred, out_fd, sched_fd);
 	}
 
 	close(out_fd);
 	j->pid = pid;
 	j->log_fd = log_fd;
-	j->used = true;
 	log_line("Job %d started: %s (pid %d)", j->id, j->name, (int)pid);
 	return true;
+}
+
+static void file_done(int sched_fd, struct job *j) {
+	prompt_hide();
+	close(j->file_fd);
+	j->receiving = false;
+
+	BYTE digest[SHA256_BLOCK_SIZE];
+	char got[HASH_HEX_LEN + 1];
+	sha256_final(&j->sha, digest);
+	hash_hex(digest, got);
+	if (strcmp(got, j->hash) != 0) {
+		fail_job(sched_fd, j, "The program file arrived damaged");
+		return;
+	}
+
+	log_line("Job %d: received %s (%llu bytes, sha256 %.8s...)", j->id, j->name, (unsigned long long)j->size, j->hash);
+	if (!start_job(j, sched_fd))
+		fail_job(sched_fd, j, "The worker could not start the job");
 }
 
 // returns false if the payload doesn't parse
@@ -157,7 +188,7 @@ bool jobs_assign(int sched_fd, const uint8_t *payload, size_t len) {
 	uint32_t id = reader_u32(&r);
 	reader_str(&r, name, sizeof(name));
 	reader_str(&r, hash, sizeof(hash));
-	reader_u64(&r); // todo (binary transfer): the file's size
+	uint64_t size = reader_u64(&r);
 	reader_u32(&r); // todo (13): whether we already have the file
 	uint32_t ram_mb = reader_u32(&r);
 	uint32_t time_s = reader_u32(&r);
@@ -166,12 +197,6 @@ bool jobs_assign(int sched_fd, const uint8_t *payload, size_t len) {
 		return false;
 
 	log_line("Job %u ASSIGNED, forking...", id);
-	if (hash[0] != '\0') {
-		log_line("Error: job %u needs its program file sent, which isn't supported yet", id); // todo (binary transfer)
-		send_done(sched_fd, (int)id, false, "The worker could not receive the program file");
-		return true;
-	}
-
 	struct job *j = NULL;
 	for (int i = 0; i < WORKER_MAX_JOBS; i++) {
 		if (!jobs[i].used) {
@@ -190,8 +215,69 @@ bool jobs_assign(int sched_fd, const uint8_t *payload, size_t len) {
 	strcpy(j->name, name);
 	j->ram_mb = (int)ram_mb;
 	j->time_s = (int)time_s;
-	if (!start_job(j, sched_fd))
-		send_done(sched_fd, (int)id, false, "The worker could not start the job");
+	j->used = true;
+
+	char dir[64];
+	if (!make_job_dir(j->id, dir, sizeof(dir))) {
+		fail_job(sched_fd, j, "The worker could not create the job folder");
+		return true;
+	}
+	if (hash[0] == '\0') {
+		if (!start_job(j, sched_fd))
+			fail_job(sched_fd, j, "The worker could not start the job");
+		return true;
+	}
+
+	char path[PATH_MAX];
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0755);
+	if (fd < 0) {
+		fail_job(sched_fd, j, "The worker could not save the program file");
+		return true;
+	}
+	j->transferred = true;
+	j->receiving = true;
+	j->file_fd = fd;
+	j->size = size;
+	strcpy(j->hash, hash);
+	sha256_init(&j->sha);
+	if (size == 0)
+		file_done(sched_fd, j);
+	return true;
+}
+
+bool jobs_file(int sched_fd, const uint8_t *payload, size_t len) {
+	struct reader r;
+	const uint8_t *data;
+
+	reader_init(&r, payload, len);
+	uint32_t id = reader_u32(&r);
+	size_t n = reader_bytes(&r, &data);
+	if (r.failed)
+		return false;
+
+	struct job *j = NULL;
+	for (int i = 0; i < WORKER_MAX_JOBS; i++) {
+		if (jobs[i].used && jobs[i].receiving && (uint32_t)jobs[i].id == id) {
+			j = &jobs[i];
+			break;
+		}
+	}
+	if (j == NULL)
+		return true;
+
+	if (j->received + n > j->size) {
+		fail_job(sched_fd, j, "The program file was bigger than announced");
+		return true;
+	}
+	if (write_all(j->file_fd, data, n) < 0) {
+		fail_job(sched_fd, j, "The worker could not save the program file");
+		return true;
+	}
+	sha256_update(&j->sha, data, n);
+	j->received += n;
+	if (j->received == j->size)
+		file_done(sched_fd, j);
 	return true;
 }
 
@@ -245,7 +331,7 @@ static bool diagnose(const struct job *j, int status, char *out, size_t size) {
 void jobs_check(int sched_fd) {
 	for (int i = 0; i < WORKER_MAX_JOBS; i++) {
 		struct job *j = &jobs[i];
-		if (!j->used)
+		if (!j->used || j->receiving)
 			continue;
 
 		send_output(sched_fd, j);

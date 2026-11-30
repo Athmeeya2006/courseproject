@@ -105,10 +105,13 @@ void loop_run(int fd) {
 				log_line("Lost connection to the scheduler.");
 				break;
 			}
-			prompt_hide();
+			if (type != MSG_JOB_FILE)
+				prompt_hide();
 			bool ok = true;
 			if (type == MSG_JOB_ASSIGN)
 				ok = jobs_assign(fd, payload, len);
+			else if (type == MSG_JOB_FILE)
+				ok = jobs_file(fd, payload, len);
 			else
 				log_line("Ignoring unexpected message type %u", type);
 			free(payload);
