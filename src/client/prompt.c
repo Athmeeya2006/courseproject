@@ -70,6 +70,21 @@ static bool handle_message(uint32_t type, const uint8_t *payload, size_t len) {
 		return true;
 	}
 
+	if (type == MSG_EVENT) {
+		const uint8_t *text;
+		size_t text_len = reader_bytes(&r, &text);
+		if (r.failed)
+			return false;
+		if (waiting) {
+			printf("[Event] %.*s\n", (int)text_len, (const char *)text);
+			fflush(stdout);
+			return true;
+		}
+		printf("\n[Event] %.*s\n", (int)text_len, (const char *)text);
+		show_prompt();
+		return true;
+	}
+
 	printf("\n[Client] Ignoring unexpected message type %u.\n", type);
 	show_prompt();
 	return true;
