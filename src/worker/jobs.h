@@ -8,9 +8,10 @@ struct job {
 	int ram_mb;
 	int time_s;
 	pid_t pid;
+	int log_fd;
 };
 
 bool jobs_assign(int sched_fd, const uint8_t *payload, size_t len);
-void jobs_reap(void);
+void jobs_check(int sched_fd);
 
 #endif

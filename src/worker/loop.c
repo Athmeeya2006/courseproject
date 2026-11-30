@@ -122,7 +122,7 @@ void loop_run(int fd) {
 		if (n == 2 && pfds[1].revents != 0)
 			read_commands();
 
-		jobs_reap();
+		jobs_check(fd);
 	}
 
 	close(fd);
