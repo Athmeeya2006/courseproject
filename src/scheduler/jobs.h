@@ -14,10 +14,13 @@ struct job {
 	int eff_prio;   // prio after aging (PRIORITY only)
 	long queued_ms; // when it entered the queue, for aging
 	int worker_id;  // 0 until it runs
+	char diagnosis[128];
+	struct buf output;
 };
 
 struct job *job_add(void);
 struct job *job_find(int id);
+void job_add_output(struct job *j, const uint8_t *data, size_t len);
 int jobs_total(void);
 int jobs_queued(void);
 const char *job_state_name(enum job_state state);

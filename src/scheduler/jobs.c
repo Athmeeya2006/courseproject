@@ -31,6 +31,24 @@ struct job *job_find(int id) {
 	return &jobs[id - 1];
 }
 
+void job_add_output(struct job *j, const uint8_t *data, size_t len) {
+	if (len >= OUTPUT_KEEP) {
+		data += len - OUTPUT_KEEP;
+		len = OUTPUT_KEEP;
+	}
+	if (j->output.len + len > OUTPUT_KEEP) {
+		size_t drop = j->output.len + len - OUTPUT_KEEP;
+		memmove(j->output.data, j->output.data + drop, j->output.len - drop);
+		j->output.len -= drop;
+	}
+	buf_put_raw(&j->output, data, len);
+	if (j->output.failed) {
+		log_line("Error: out of memory keeping the output of job %d", j->id);
+		j->output.len = 0;
+		j->output.failed = false;
+	}
+}
+
 int jobs_total(void) {
 	return job_count;
 }

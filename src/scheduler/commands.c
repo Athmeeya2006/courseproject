@@ -167,6 +167,8 @@ void cmd_status(struct conn *c, struct reader *r) {
 	buf_init(&text);
 	text_add(&text, "[Job %d] Status: %s\n", j->id, job_state_name(j->state));
 	text_add(&text, "[Job %d] User: %s\n", j->id, j->user);
+	if (j->state == JOB_FAILED)
+		text_add(&text, "[Job %d] Diagnosis: %s\n", j->id, j->diagnosis);
 	if (j->worker_id == 0)
 		text_add(&text, "[Job %d] Assigned to: None", j->id);
 	else

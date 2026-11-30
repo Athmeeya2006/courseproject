@@ -24,6 +24,7 @@ void conn_accept(int listen_fd);
 void conn_read(struct conn *c);
 void conn_write(struct conn *c);
 bool conn_send(struct conn *c, uint32_t type, const void *payload, size_t len);
+void conn_event(const char *user, const char *fmt, ...);
 void conn_close(struct conn *c);
 
 #endif

@@ -38,6 +38,28 @@ struct worker *worker_add(struct conn *c, int cores, int ram_mb, int gpus) {
 	return w;
 }
 
+void worker_take(struct worker *w, const struct job *j) {
+	w->free_cores -= j->cores;
+	w->free_ram_mb -= j->ram_mb;
+	w->free_gpus -= j->gpus;
+	w->running_jobs++;
+}
+
+void worker_release(struct worker *w, const struct job *j) {
+	w->free_cores += j->cores;
+	w->free_ram_mb += j->ram_mb;
+	w->free_gpus += j->gpus;
+	w->running_jobs--;
+}
+
+struct worker *worker_find(int id) {
+	for (int i = 0; i < MAX_WORKERS; i++) {
+		if (workers[i].used && workers[i].id == id)
+			return &workers[i];
+	}
+	return NULL;
+}
+
 const char *worker_state_name(enum worker_state state) {
 	switch (state) {
 	case WORKER_ALIVE:

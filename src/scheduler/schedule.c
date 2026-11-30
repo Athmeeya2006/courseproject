@@ -125,14 +125,11 @@ static void start_job(struct job *j, struct worker *w, const struct worker *runn
 		return;
 	}
 
-	w->free_cores -= j->cores;
-	w->free_ram_mb -= j->ram_mb;
-	w->free_gpus -= j->gpus;
-	w->running_jobs++;
+	worker_take(w, j);
 	j->state = JOB_RUNNING;
 	j->worker_id = w->id;
 	log_line("Job %d QUEUED -> RUNNING on Worker %d", j->id, w->id);
-	// todo (events): tell the owner
+	conn_event(j->user, "Job %d RUNNING on Worker %d.", j->id, w->id);
 }
 
 static void schedule_pass(enum sched_algorithm algo) {

@@ -134,6 +134,29 @@ bool conn_send(struct conn *c, uint32_t type, const void *payload, size_t len) {
 	return true;
 }
 
+void conn_event(const char *user, const char *fmt, ...) {
+	char text[256];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(text, sizeof(text), fmt, ap);
+	va_end(ap);
+
+	struct buf b;
+	buf_init(&b);
+	buf_put_str(&b, text);
+	if (b.failed) {
+		log_line("Error: out of memory building an event for '%s'", user);
+		buf_free(&b);
+		return;
+	}
+	for (int i = 0; i < MAX_CONNECTIONS; i++) {
+		if (conns[i].used && conns[i].kind == CONN_CLIENT && strcmp(conns[i].user, user) == 0)
+			conn_send(&conns[i], MSG_EVENT, b.data, b.len);
+	}
+	buf_free(&b);
+}
+
 void conn_close(struct conn *c) {
 	if (c->kind == CONN_CLIENT)
 		log_line("Client '%s' disconnected", c->user);
