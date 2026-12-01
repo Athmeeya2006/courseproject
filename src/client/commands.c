@@ -16,7 +16,7 @@ static int split_words(char *line, char *words[], int max) {
 }
 
 static void submit_usage(void) {
-	printf("[Client] Usage: submit <binary> -cores <num> -ram <MB> -time <sec> -prio <%d-%d> [-gpu <num>]\n", PRIO_HIGHEST, PRIO_LOWEST);
+	printf("[Client] Usage: submit <binary> -cores <num> -ram <MB> -time <sec> -prio <%d-%d> [-gpu <num>] [-group <id>] [-depends-on <ids,gN>]\n", PRIO_HIGHEST, PRIO_LOWEST);
 }
 
 // returns true if it sent the job
@@ -32,6 +32,8 @@ static bool send_submit(int fd, char *words[], int n) {
 	int time_s = 0;
 	int prio = 0;
 	int gpus = 0;
+	int group = 0;
+	const char *depends = "";
 	bool has_cores = false;
 	bool has_ram = false;
 	bool has_time = false;
@@ -61,6 +63,11 @@ static bool send_submit(int fd, char *words[], int n) {
 			has_prio = true;
 		} else if (strcmp(flag, "-gpu") == 0) {
 			ok = parse_int(val, 0, INT_MAX, &gpus);
+		} else if (strcmp(flag, "-group") == 0) {
+			ok = parse_int(val, 1, INT_MAX, &group);
+		} else if (strcmp(flag, "-depends-on") == 0) {
+			ok = strlen(val) < 1000;
+			depends = val;
 		} else {
 			printf("[Client] Error: unknown flag '%s'.\n", flag);
 			submit_usage();
@@ -97,6 +104,8 @@ static bool send_submit(int fd, char *words[], int n) {
 	buf_put_u32(&b, (uint32_t)time_s);
 	buf_put_u32(&b, (uint32_t)prio);
 	buf_put_u32(&b, (uint32_t)gpus);
+	buf_put_u32(&b, (uint32_t)group);
+	buf_put_str(&b, depends);
 	if (b.failed) {
 		printf("[Client] Error: out of memory.\n");
 		buf_free(&b);
@@ -217,8 +226,16 @@ void command_reply(uint32_t sent_type, uint32_t status, const uint8_t *text, siz
 		return;
 	}
 	if (sent_type == MSG_SUBMIT) {
-		printf("[Client] Job submitted.\n");
-		printf("[Client] Job ID assigned: %.*s\n", (int)len, (const char *)text);
+		const char *space = memchr(text, ' ', len);
+		if (space == NULL) {
+			printf("[Client] Job submitted.\n");
+			printf("[Client] Job ID assigned: %.*s\n", (int)len, (const char *)text);
+			return;
+		}
+		int id_len = (int)(space - (const char *)text);
+		int rest_len = (int)(len - (size_t)id_len - 1);
+		printf("[Client] Job submitted (%.*s).\n", rest_len, space + 1);
+		printf("[Client] Job ID assigned: %.*s\n", id_len, (const char *)text);
 		return;
 	}
 	if (sent_type == MSG_CANCEL) {
