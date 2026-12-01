@@ -30,8 +30,9 @@ int main(int argc, char *argv[]) {
 
 	for (;;) {
 		transfer_pump();
+		hasher_start();
 
-		struct pollfd pfds[2 + MAX_CONNECTIONS];
+		struct pollfd pfds[2 + MAX_CONNECTIONS + HASHERS_MAX];
 		struct conn *owner[2 + MAX_CONNECTIONS] = {0};
 		int n = 2;
 
@@ -50,6 +51,8 @@ int main(int argc, char *argv[]) {
 				n++;
 			}
 		}
+		int first_hasher = n;
+		n += hasher_pollfds(&pfds[n]);
 
 		if (poll(pfds, (nfds_t)n, schedule_timeout_ms()) < 0) {
 			if (errno == EINTR)
@@ -62,15 +65,19 @@ int main(int argc, char *argv[]) {
 			conn_accept(listen_fd);
 		if (pfds[1].revents & POLLIN)
 			responder_handle(disc_fd, cfg.port);
-		for (int k = 2; k < n; k++) {
+		for (int k = 2; k < first_hasher; k++) {
 			struct conn *c = owner[k];
 
-			if (pfds[k].revents & POLLOUT)
+			// handling an earlier connection can close this one (e.g. its send queue overflowed)
+			if (c->used && (pfds[k].revents & POLLOUT))
 				conn_write(c);
 			if (c->used && (pfds[k].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)))
 				conn_read(c);
 		}
+		hasher_read(&pfds[first_hasher], n - first_hasher);
 
+		// before the pass, so jobs rescued from a DEAD worker are started again right away
+		workers_check_heartbeats();
 		schedule_run_if_due(cfg.algorithm);
 	}
 

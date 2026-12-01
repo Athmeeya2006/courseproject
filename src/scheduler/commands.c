@@ -17,7 +17,7 @@ static void text_add(struct buf *text, const char *fmt, ...) {
 	buf_put_raw(text, line, (size_t)n);
 }
 
-static void send_reply(struct conn *c, enum reply_status status, const struct buf *text) {
+void send_reply(struct conn *c, enum reply_status status, const struct buf *text) {
 	struct buf b;
 
 	buf_init(&b);
@@ -30,13 +30,33 @@ static void send_reply(struct conn *c, enum reply_status status, const struct bu
 	buf_free(&b);
 }
 
-static void send_reply_str(struct conn *c, enum reply_status status, const char *s) {
+void send_reply_str(struct conn *c, enum reply_status status, const char *s) {
 	struct buf text;
 
 	buf_init(&text);
 	buf_put_raw(&text, s, strlen(s));
 	send_reply(c, status, &text);
 	buf_free(&text);
+}
+
+// the job with this ID if it belongs to the client's user; otherwise replies with the error and returns NULL
+struct job *own_job(struct conn *c, uint32_t id) {
+	struct job *j = NULL;
+	if (id <= INT_MAX)
+		j = job_find((int)id);
+
+	char text[96];
+	if (j == NULL) {
+		snprintf(text, sizeof(text), "no job with ID %u", id);
+		send_reply_str(c, REPLY_ERROR, text);
+		return NULL;
+	}
+	if (strcmp(j->user, c->user) != 0) {
+		snprintf(text, sizeof(text), "job %d belongs to %s", j->id, j->user);
+		send_reply_str(c, REPLY_ERROR, text);
+		return NULL;
+	}
+	return j;
 }
 
 // the client checked these already, but any program can connect and send a SUBMIT
@@ -163,12 +183,27 @@ void cmd_status(struct conn *c, struct reader *r) {
 		return;
 	}
 
+	// the spec's 5D layout
 	struct buf text;
 	buf_init(&text);
-	text_add(&text, "[Job %d] Status: %s\n", j->id, job_state_name(j->state));
-	text_add(&text, "[Job %d] User: %s\n", j->id, j->user);
-	if (j->state == JOB_FAILED)
-		text_add(&text, "[Job %d] Diagnosis: %s\n", j->id, j->diagnosis);
+	text_add(&text, "Job %d [%s]\n", j->id, job_state_name(j->state));
+	text_add(&text, " - User: %s\n", j->user);
+	if (j->state == JOB_FAILED || j->state == JOB_FAILED_PERMANENT || j->state == JOB_CANCELLED)
+		text_add(&text, " - Diagnosis: %s\n", j->diagnosis);
+
+	// RAM in MB; CPU time in seconds with one decimal
+	if (j->state == JOB_RUNNING && !j->usage_live) {
+		text_add(&text, " - Current RAM: not measured yet (%dMB Limit)\n", j->ram_mb);
+	} else if (j->state == JOB_RUNNING) {
+		text_add(&text, " - Current RAM: %lluMB / %dMB Limit\n", (unsigned long long)(j->rss_kb / 1024), j->ram_mb);
+		text_add(&text, " - Page Faults: %llu\n", (unsigned long long)j->page_faults);
+		text_add(&text, " - CPU Time: %llu.%llus\n", (unsigned long long)(j->cpu_ms / 1000), (unsigned long long)(j->cpu_ms % 1000 / 100));
+	} else if (j->usage_final) {
+		text_add(&text, " - Peak RAM: %lluMB / %dMB Limit\n", (unsigned long long)(j->peak_kb / 1024), j->ram_mb);
+		text_add(&text, " - Page Faults: %llu\n", (unsigned long long)j->page_faults);
+		text_add(&text, " - CPU Time: %llu.%llus\n", (unsigned long long)(j->cpu_ms / 1000), (unsigned long long)(j->cpu_ms % 1000 / 100));
+	}
+
 	if (j->worker_id == 0)
 		text_add(&text, "[Job %d] Assigned to: None", j->id);
 	else
@@ -177,13 +212,56 @@ void cmd_status(struct conn *c, struct reader *r) {
 	buf_free(&text);
 }
 
+// only the job's owner may cancel it
+void cmd_cancel(struct conn *c, struct reader *r) {
+	uint32_t id = reader_u32(r);
+	if (r->failed) {
+		log_line("Closing connection from client '%s': cancel request doesn't parse", c->user);
+		conn_close(c);
+		return;
+	}
+
+	struct job *j = own_job(c, id);
+	if (j == NULL)
+		return;
+	char text[96];
+	if (j->state != JOB_QUEUED && j->state != JOB_RUNNING && j->state != JOB_WAITING) {
+		snprintf(text, sizeof(text), "job %d has already finished (%s)", j->id, job_state_name(j->state));
+		send_reply_str(c, REPLY_ERROR, text);
+		return;
+	}
+
+	const char *was = job_state_name(j->state);
+	if (j->state == JOB_RUNNING) {
+		transfer_stop(j);
+		struct worker *w = worker_find(j->worker_id);
+		// the spec has it CANCELLED once the kill is sent; the worker's cores and RAM wait for its JOB_DONE
+		j->release_pending = true;
+		if (w != NULL && worker_kill_job(w, j->id, KILL_CANCEL))
+			log_line("Job %d RUNNING -> CANCELLED (kill sent, requested by %s)", j->id, c->user);
+		else
+			log_line("Job %d RUNNING -> CANCELLED (worker %d unreachable, requested by %s)", j->id, j->worker_id, c->user);
+	} else {
+		log_line("Job %d %s -> CANCELLED (requested by %s)", j->id, was, c->user);
+	}
+	j->state = JOB_CANCELLED;
+	snprintf(j->diagnosis, sizeof(j->diagnosis), "Cancelled (requested by %s)", c->user);
+	conn_event(j->user, "Job %d %s -> CANCELLED (requested by %s).", j->id, was, c->user);
+	logs_job_ended(j);
+	// a cancelled QUEUED job may have been holding up the queue
+	schedule_soon();
+
+	snprintf(text, sizeof(text), "Job %d cancelled.", j->id);
+	send_reply_str(c, REPLY_OK, text);
+}
+
 // DEAD workers are listed too, so you can see which ones died
 void cmd_nodes(struct conn *c) {
 	struct buf text;
 
 	buf_init(&text);
 	text_add(&text, "--- Cluster Status ---\n");
-	text_add(&text, "%-6s%-11s%-20s%-18s%-18s%s\n", "ID", "Status", "Cores (Free/Total)", "RAM (Free/Total)", "GPU (Free/Total)", "Jobs");
+	text_add(&text, "%-6s%-11s%-20s%-18s%-18s%-6s%s\n", "ID", "Status", "Cores (Free/Total)", "RAM (Free/Total)", "GPU (Free/Total)", "CPU", "Jobs");
 
 	// in ID order: a reused table slot is out of order otherwise
 	int last_id = 0;
@@ -203,7 +281,11 @@ void cmd_nodes(struct conn *c) {
 		snprintf(cores, sizeof(cores), "%d / %d", w->free_cores, w->cores);
 		snprintf(ram, sizeof(ram), "%d / %d", w->free_ram_mb, w->ram_mb);
 		snprintf(gpus, sizeof(gpus), "%d / %d", w->free_gpus, w->gpus);
-		text_add(&text, "%-6d%-11s%-20s%-18s%-18s%d\n", w->id, worker_state_name(w->state), cores, ram, gpus, w->running_jobs);
+		// a DEAD worker's last load says nothing about now
+		char cpu[16] = "-";
+		if (w->state != WORKER_DEAD)
+			snprintf(cpu, sizeof(cpu), "%d%%", w->cpu_load);
+		text_add(&text, "%-6d%-11s%-20s%-18s%-18s%-6s%d\n", w->id, worker_state_name(w->state), cores, ram, gpus, cpu, w->running_jobs);
 	}
 	if (last_id == 0)
 		text_add(&text, "(no workers)\n");

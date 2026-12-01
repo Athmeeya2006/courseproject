@@ -52,14 +52,16 @@ static bool worker_fits(const struct worker *w, const struct job *j) {
 	return w->used && w->state == WORKER_ALIVE && w->conn != NULL && w->free_cores >= j->cores && w->free_ram_mb >= j->ram_mb && w->free_gpus >= j->gpus;
 }
 
-// the spec's tiebreaks: idle over busy, then fewer running jobs; then the lower ID
-// todo (4D): lower CPU load goes before fewer running jobs; (13) a cached binary goes after idle
+// the spec's tiebreaks: idle over busy, then lower CPU load, then fewer running jobs; then the lower ID
+// todo (13): a cached binary goes after idle
 static bool better_worker(const struct worker *a, const struct worker *b) {
 	bool a_idle = a->running_jobs == 0;
 	bool b_idle = b->running_jobs == 0;
 
 	if (a_idle != b_idle)
 		return a_idle;
+	if (a->cpu_load != b->cpu_load)
+		return a->cpu_load < b->cpu_load;
 	if (a->running_jobs != b->running_jobs)
 		return a->running_jobs < b->running_jobs;
 	return a->id < b->id;
@@ -86,15 +88,20 @@ static struct worker *choose_worker(const struct job *j, struct worker **runner_
 }
 
 static void log_choice(const struct job *j, const struct worker *w, const struct worker *runner_up) {
+	// names the tiebreak that decided, in better_worker's order
 	if (runner_up == NULL)
 		log_line("Job %d -> Worker %d (the only worker with room)", j->id, w->id);
+	else if ((w->running_jobs == 0) != (runner_up->running_jobs == 0))
+		log_line("Job %d -> Worker %d (chosen over %d: idle vs busy)", j->id, w->id, runner_up->id);
+	else if (w->cpu_load != runner_up->cpu_load)
+		log_line("Job %d -> Worker %d (chosen over %d: CPU %d%% vs %d%%)", j->id, w->id, runner_up->id, w->cpu_load, runner_up->cpu_load);
 	else if (w->running_jobs != runner_up->running_jobs)
-		log_line("Job %d -> Worker %d (chosen over %d: %d vs %d running jobs)", j->id, w->id, runner_up->id, w->running_jobs, runner_up->running_jobs);
+		log_line("Job %d -> Worker %d (chosen over %d: both CPU %d%%, %d vs %d running jobs)", j->id, w->id, runner_up->id, w->cpu_load, w->running_jobs, runner_up->running_jobs);
 	else
-		log_line("Job %d -> Worker %d (chosen over %d: both run %d jobs, lower ID)", j->id, w->id, runner_up->id, w->running_jobs);
+		log_line("Job %d -> Worker %d (chosen over %d: both CPU %d%% with %d running jobs, lower ID)", j->id, w->id, runner_up->id, w->cpu_load, w->running_jobs);
 }
 
-static bool send_assign(struct worker *w, const struct job *j, const char *hash, uint64_t size) {
+static bool send_assign(struct worker *w, const struct job *j) {
 	// a file is sent under its own name; a PATH command is run by name
 	const char *name = strrchr(j->path, '/');
 	if (name == NULL)
@@ -106,8 +113,8 @@ static bool send_assign(struct worker *w, const struct job *j, const char *hash,
 	buf_init(&b);
 	buf_put_u32(&b, (uint32_t)j->id);
 	buf_put_str(&b, name);
-	buf_put_str(&b, hash);
-	buf_put_u64(&b, size);
+	buf_put_str(&b, j->hash);
+	buf_put_u64(&b, j->size);
 	buf_put_u32(&b, 0); // todo (13): 1 if the worker already has the file
 	buf_put_u32(&b, (uint32_t)j->ram_mb);
 	buf_put_u32(&b, (uint32_t)j->time_s);
@@ -117,38 +124,37 @@ static bool send_assign(struct worker *w, const struct job *j, const char *hash,
 	return ok;
 }
 
-static void fail_job(struct job *j, const char *reason) {
-	j->state = JOB_FAILED;
-	snprintf(j->diagnosis, sizeof(j->diagnosis), "%s", reason);
-	log_line("Job %d QUEUED -> FAILED (%s)", j->id, reason);
-	conn_event(j->user, "Job %d FAILED. Reason: %s.", j->id, reason);
-}
-
 static void start_job(struct job *j, struct worker *w, const struct worker *runner_up) {
-	char hash[HASH_HEX_LEN + 1] = "";
-	uint64_t size = 0;
-	if (strchr(j->path, '/') != NULL) {
+	if (j->hash[0] != '\0') {
 		char err[128];
-		if (!transfer_open(j, hash, &size, err, sizeof(err))) {
-			fail_job(j, err);
+		if (!transfer_open(j, err, sizeof(err))) {
+			job_fail(j, err);
 			return;
 		}
 	}
 
 	log_choice(j, w, runner_up);
-	if (!send_assign(w, j, hash, size)) {
+	if (!send_assign(w, j)) {
 		transfer_stop(j);
 		log_line("Error: could not send job %d to worker %d; it stays QUEUED", j->id, w->id);
 		return;
 	}
-	if (hash[0] != '\0')
-		log_line("Job %d: sending %s (%llu bytes, sha256 %.8s...) -> Worker %d", j->id, j->path, (unsigned long long)size, hash, w->id);
+	if (j->hash[0] != '\0')
+		log_line("Job %d: sending %s (%llu bytes, sha256 %.8s...) -> Worker %d", j->id, j->path, (unsigned long long)j->size, j->hash, w->id);
 
 	worker_take(w, j);
 	j->state = JOB_RUNNING;
 	j->worker_id = w->id;
-	log_line("Job %d QUEUED -> RUNNING on Worker %d", j->id, w->id);
-	conn_event(j->user, "Job %d RUNNING on Worker %d.", j->id, w->id);
+	j->attempts++;
+	j->waited_ms = now_ms() - j->queued_ms;
+	// a new attempt starts measuring from scratch
+	j->usage_live = false;
+	j->usage_final = false;
+	log_line("Job %d QUEUED -> RUNNING on Worker %d (attempt %d)", j->id, w->id, j->attempts);
+	if (j->attempts == 1)
+		conn_event(j->user, "Job %d RUNNING on Worker %d.", j->id, w->id);
+	else
+		conn_event(j->user, "Job %d (attempt %d) RUNNING on Worker %d.", j->id, j->attempts, w->id);
 }
 
 static void schedule_pass(enum sched_algorithm algo) {
@@ -177,6 +183,13 @@ static void schedule_pass(enum sched_algorithm algo) {
 		sort_by_priority(queue, n);
 
 	for (int k = 0; k < n; k++) {
+		// a program file is sent only once a hasher has hashed it; until then FIFO waits and PRIORITY moves on
+		if (!hasher_ready(queue[k])) {
+			if (algo == ALGO_FIFO)
+				break;
+			continue;
+		}
+
 		struct worker *runner_up;
 		struct worker *w = choose_worker(queue[k], &runner_up);
 		if (w != NULL) {

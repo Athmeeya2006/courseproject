@@ -13,6 +13,7 @@ struct conn {
 	enum conn_kind kind;
 	char ip[INET_ADDRSTRLEN];
 	char user[USERNAME_MAX_LEN + 1]; // clients only
+	int following;                   // clients only: the job whose logs it follows (logs -f), 0 for none
 	struct worker *worker;           // workers only
 	struct buf in;                   // received bytes not handled yet
 	struct buf out;                  // queued bytes not sent yet

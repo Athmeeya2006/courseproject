@@ -32,6 +32,7 @@ struct job *job_find(int id) {
 }
 
 void job_add_output(struct job *j, const uint8_t *data, size_t len) {
+	logs_forward(j, data, len);
 	if (len >= OUTPUT_KEEP) {
 		data += len - OUTPUT_KEEP;
 		len = OUTPUT_KEEP;
@@ -49,6 +50,33 @@ void job_add_output(struct job *j, const uint8_t *data, size_t len) {
 	}
 }
 
+// a QUEUED job that can't be started at all, e.g. its program can't be read
+void job_fail(struct job *j, const char *reason) {
+	j->state = JOB_FAILED;
+	snprintf(j->diagnosis, sizeof(j->diagnosis), "%s", reason);
+	log_line("Job %d QUEUED -> FAILED (%s)", j->id, reason);
+	conn_event(j->user, "Job %d FAILED. Reason: %s.", j->id, reason);
+	logs_job_ended(j);
+}
+
+// sends text once to each user with a job RUNNING on the worker
+void jobs_tell_owners(int worker_id, const char *text) {
+	for (int i = 0; i < job_count; i++) {
+		if (jobs[i].state != JOB_RUNNING || jobs[i].worker_id != worker_id)
+			continue;
+
+		bool told = false;
+		for (int k = 0; k < i; k++) {
+			if (jobs[k].state == JOB_RUNNING && jobs[k].worker_id == worker_id && strcmp(jobs[k].user, jobs[i].user) == 0) {
+				told = true;
+				break;
+			}
+		}
+		if (!told)
+			conn_event(jobs[i].user, "%s", text);
+	}
+}
+
 int jobs_total(void) {
 	return job_count;
 }
@@ -61,6 +89,41 @@ int jobs_queued(void) {
 			n++;
 	}
 	return n;
+}
+
+// a worker went DEAD: each job it was running is LOST, then QUEUED again, or FAILED_PERMANENT after its last attempt
+void jobs_rescue(int worker_id) {
+	for (int i = 0; i < job_count; i++) {
+		struct job *j = &jobs[i];
+		if (j->state != JOB_RUNNING || j->worker_id != worker_id)
+			continue;
+
+		transfer_stop(j);
+		if (j->attempts >= MAX_ATTEMPTS) {
+			j->state = JOB_FAILED_PERMANENT;
+			snprintf(j->diagnosis, sizeof(j->diagnosis), "Its worker died on all %d attempts", MAX_ATTEMPTS);
+			log_line("Job %d RUNNING -> LOST -> FAILED_PERMANENT (attempt %d of %d)", j->id, j->attempts, MAX_ATTEMPTS);
+			conn_event(j->user, "Job %d FAILED_PERMANENT. Reason: %s.", j->id, j->diagnosis);
+			logs_job_ended(j);
+			continue;
+		}
+
+		// it keeps its place (job ID order) and the aging it had reached; time spent running isn't waiting.
+		// it goes back even when the queue is full: the spec never drops a job the scheduler requeues itself
+		j->state = JOB_QUEUED;
+		j->queued_ms = now_ms() - j->waited_ms;
+		log_line("Job %d RUNNING -> LOST -> QUEUED (attempt %d of %d)", j->id, j->attempts, MAX_ATTEMPTS);
+		conn_event(j->user, "Job %d (attempt %d) moved back to QUEUED.", j->id, j->attempts);
+
+		// the output so far stays; the marker shows where the next attempt's output begins
+		char marker[96];
+		const char *newline = "";
+		if (j->output.len > 0 && j->output.data[j->output.len - 1] != '\n')
+			newline = "\n";
+		int n = snprintf(marker, sizeof(marker), "%s--- attempt %d (Worker %d died) ---\n", newline, j->attempts + 1, j->worker_id);
+		job_add_output(j, (const uint8_t *)marker, (size_t)n);
+		j->worker_id = 0;
+	}
 }
 
 const char *job_state_name(enum job_state state) {
