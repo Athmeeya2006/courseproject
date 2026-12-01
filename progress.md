@@ -19,8 +19,7 @@
 - [x] 5E: Crash diagnosis
   - Later: preempt (10) and migrate (14) must report their reason the same way when they're written; timeout, memory and cancel already do
 - [x] 6: Streaming logs
-- [ ] 7: Logging
-  - Not done: logging every worker and job state change and every scheduling decision
+- [x] 7: Logging
 - [ ] 8: Job dependencies and groups
 - [x] 9: Graceful worker draining
 - [ ] 10: Preemptible jobs
