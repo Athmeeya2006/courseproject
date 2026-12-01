@@ -143,6 +143,7 @@ static void start_job(struct job *j, struct worker *w, const struct worker *runn
 		log_line("Job %d: sending %s (%llu bytes, sha256 %.8s...) -> Worker %d", j->id, j->path, (unsigned long long)j->size, j->hash, w->id);
 
 	worker_take(w, j);
+	j->wait_reason[0] = '\0';
 	j->state = JOB_RUNNING;
 	j->worker_id = w->id;
 	j->attempts++;
@@ -155,6 +156,34 @@ static void start_job(struct job *j, struct worker *w, const struct worker *runn
 		conn_event(j->user, "Job %d RUNNING on Worker %d.", j->id, w->id);
 	else
 		conn_event(j->user, "Job %d (attempt %d) RUNNING on Worker %d.", j->id, j->attempts, w->id);
+}
+
+static bool worker_big_enough(const struct worker *w, const struct job *j) {
+	return w->used && w->state != WORKER_DEAD && w->cores >= j->cores && w->ram_mb >= j->ram_mb && w->gpus >= j->gpus;
+}
+
+static void log_wait(struct job *j, enum sched_algorithm algo) {
+	bool any = false;
+	for (int i = 0; i < MAX_WORKERS; i++) {
+		if (worker_big_enough(&workers[i], j)) {
+			any = true;
+			break;
+		}
+	}
+
+	char reason[128];
+	if (any)
+		snprintf(reason, sizeof(reason), "no ALIVE worker has %d cores, %dMB RAM and %d GPUs free", j->cores, j->ram_mb, j->gpus);
+	else
+		snprintf(reason, sizeof(reason), "no worker has %d cores, %dMB RAM and %d GPUs in total", j->cores, j->ram_mb, j->gpus);
+	if (strcmp(reason, j->wait_reason) == 0)
+		return;
+
+	strcpy(j->wait_reason, reason);
+	if (algo == ALGO_FIFO)
+		log_line("Job %d waits: %s (FIFO: the jobs behind it wait too)", j->id, reason);
+	else
+		log_line("Job %d waits: %s", j->id, reason);
 }
 
 static void schedule_pass(enum sched_algorithm algo) {
@@ -196,6 +225,7 @@ static void schedule_pass(enum sched_algorithm algo) {
 			start_job(queue[k], w, runner_up);
 			continue;
 		}
+		log_wait(queue[k], algo);
 		// FIFO: the oldest job blocks everything behind it; PRIORITY tries the next one
 		if (algo == ALGO_FIFO)
 			break;

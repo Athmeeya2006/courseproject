@@ -19,6 +19,7 @@ struct job {
 	// cancelled while running: its cores and RAM stay booked on worker_id until the worker confirms the kill
 	bool release_pending;
 	char diagnosis[128];
+	char wait_reason[128];
 	// 5D: live figures from the heartbeats while it runs, then the final ones from JOB_DONE
 	bool usage_live;
 	bool usage_final;
