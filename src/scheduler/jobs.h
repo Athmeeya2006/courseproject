@@ -20,6 +20,9 @@ struct job {
 	bool release_pending;
 	char diagnosis[128];
 	char wait_reason[128];
+	int group;
+	int *deps;
+	int dep_count;
 	// 5D: live figures from the heartbeats while it runs, then the final ones from JOB_DONE
 	bool usage_live;
 	bool usage_final;

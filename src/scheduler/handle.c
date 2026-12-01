@@ -166,6 +166,7 @@ static void handle_job_done(struct conn *c, struct reader *r) {
 		conn_event(j->user, "Job %d FAILED. Reason: %s.", j->id, diagnosis);
 	}
 	logs_job_ended(j);
+	deps_job_ended(j);
 	schedule_soon();
 }
 

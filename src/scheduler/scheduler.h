@@ -10,6 +10,7 @@
 #include "commands.h"
 #include "config.h"
 #include "conn.h"
+#include "deps.h"
 #include "handle.h"
 #include "hasher.h"
 #include "jobs.h"

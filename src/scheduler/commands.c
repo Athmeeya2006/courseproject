@@ -121,6 +121,9 @@ void cmd_submit(struct conn *c, struct reader *r) {
 	uint32_t time_s = reader_u32(r);
 	uint32_t prio = reader_u32(r);
 	uint32_t gpus = reader_u32(r);
+	uint32_t group = reader_u32(r);
+	char depends[1024];
+	reader_str(r, depends, sizeof(depends));
 	if (r->failed) {
 		log_line("Closing connection from client '%s': submit request doesn't parse", c->user);
 		conn_close(c);
@@ -134,7 +137,20 @@ void cmd_submit(struct conn *c, struct reader *r) {
 		return;
 	}
 
+	if (group > INT_MAX) {
+		send_reply_str(c, REPLY_ERROR, "-group is too large");
+		return;
+	}
+	int *deps = NULL;
+	int dep_count = 0;
+	if (depends[0] != '\0' && !deps_parse(depends, &deps, &dep_count, err, sizeof(err))) {
+		log_line("Rejected job from %s: %s", c->user, err);
+		send_reply_str(c, REPLY_ERROR, err);
+		return;
+	}
+
 	if (jobs_queued() >= JOB_QUEUE_MAX) {
+		free(deps);
 		log_line("Rejected job from %s: the queue is full (%d jobs)", c->user, JOB_QUEUE_MAX);
 		send_reply_str(c, REPLY_QUEUE_FULL, "The job queue is full. Try again later.");
 		return;
@@ -144,9 +160,13 @@ void cmd_submit(struct conn *c, struct reader *r) {
 	if (j == NULL) {
 		log_line("Error: out of memory adding a job for %s", c->user);
 		send_reply_str(c, REPLY_ERROR, "the scheduler is out of memory");
+		free(deps);
 		return;
 	}
-	j->state = JOB_QUEUED;
+	j->group = (int)group;
+	j->deps = deps;
+	j->dep_count = dep_count;
+	j->state = deps_start_state(j);
 	strcpy(j->user, c->user);
 	strcpy(j->path, path);
 	j->cores = (int)cores;
@@ -156,12 +176,23 @@ void cmd_submit(struct conn *c, struct reader *r) {
 	j->gpus = (int)gpus;
 	j->eff_prio = j->prio;
 	j->queued_ms = now_ms();
-	log_line("Job %d SUBMITTED by %s", j->id, j->user);
+	char reply[160];
+	if (j->state == JOB_WAITING) {
+		char pending[128];
+		deps_pending_text(j, pending, sizeof(pending));
+		log_line("Job %d SUBMITTED by %s (WAITING on %s)", j->id, j->user, pending);
+		snprintf(reply, sizeof(reply), "%d WAITING on %s", j->id, pending);
+	} else if (j->state == JOB_CANCELLED) {
+		log_line("Job %d SUBMITTED by %s -> CANCELLED (%s)", j->id, j->user, j->diagnosis);
+		snprintf(reply, sizeof(reply), "%d CANCELLED: %s", j->id, j->diagnosis);
+		logs_job_ended(j);
+		deps_job_ended(j);
+	} else {
+		log_line("Job %d SUBMITTED by %s", j->id, j->user);
+		snprintf(reply, sizeof(reply), "%d", j->id);
+	}
 	schedule_soon();
-
-	char id[16];
-	snprintf(id, sizeof(id), "%d", j->id);
-	send_reply_str(c, REPLY_OK, id);
+	send_reply_str(c, REPLY_OK, reply);
 }
 
 // any user may ask about any job; status shows whose it is
@@ -188,6 +219,13 @@ void cmd_status(struct conn *c, struct reader *r) {
 	buf_init(&text);
 	text_add(&text, "Job %d [%s]\n", j->id, job_state_name(j->state));
 	text_add(&text, " - User: %s\n", j->user);
+	if (j->group > 0)
+		text_add(&text, " - Group: %d\n", j->group);
+	if (j->state == JOB_WAITING) {
+		char pending[128];
+		deps_pending_text(j, pending, sizeof(pending));
+		text_add(&text, " - Waiting on: %s\n", pending);
+	}
 	if (j->state == JOB_FAILED || j->state == JOB_FAILED_PERMANENT || j->state == JOB_CANCELLED)
 		text_add(&text, " - Diagnosis: %s\n", j->diagnosis);
 
@@ -248,6 +286,7 @@ void cmd_cancel(struct conn *c, struct reader *r) {
 	snprintf(j->diagnosis, sizeof(j->diagnosis), "Cancelled (requested by %s)", c->user);
 	conn_event(j->user, "Job %d %s -> CANCELLED (requested by %s).", j->id, was, c->user);
 	logs_job_ended(j);
+	deps_job_ended(j);
 	// a cancelled QUEUED job may have been holding up the queue
 	schedule_soon();
 
