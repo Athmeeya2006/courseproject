@@ -186,6 +186,36 @@ static void log_wait(struct job *j, enum sched_algorithm algo) {
 		log_line("Job %d waits: %s", j->id, reason);
 }
 
+static int cluster_cores(void) {
+	int total = 0;
+	for (int i = 0; i < MAX_WORKERS; i++) {
+		if (workers[i].used && workers[i].state != WORKER_DEAD)
+			total += workers[i].cores;
+	}
+	return total;
+}
+
+static bool over_quota(const char *user, int total) {
+	int held = 0;
+	for (int id = 1; id <= jobs_total(); id++) {
+		struct job *o = job_find(id);
+		if (o->state == JOB_RUNNING && strcmp(o->user, user) == 0)
+			held += o->cores;
+	}
+	return total > 0 && held * 2 > total;
+}
+
+static struct job *quota_rival(const struct job *j, struct job **queue, int n, int total) {
+	if (!over_quota(j->user, total))
+		return NULL;
+	for (int k = 0; k < n; k++) {
+		struct job *o = queue[k];
+		if (o->state == JOB_QUEUED && strcmp(o->user, j->user) != 0 && !over_quota(o->user, total))
+			return o;
+	}
+	return NULL;
+}
+
 static void schedule_pass(enum sched_algorithm algo) {
 	int total = jobs_total();
 	if (total == 0)
@@ -211,7 +241,18 @@ static void schedule_pass(enum sched_algorithm algo) {
 	if (algo == ALGO_PRIORITY)
 		sort_by_priority(queue, n);
 
+	int total_cores = cluster_cores();
 	for (int k = 0; k < n; k++) {
+		struct job *rival = quota_rival(queue[k], queue, n, total_cores);
+		if (rival != NULL) {
+			if (queue[k]->skipped_for != rival->id) {
+				queue[k]->skipped_for = rival->id;
+				log_line("Skipping Job %d (user %s, quota exceeded) in favor of Job %d (user %s)", queue[k]->id, queue[k]->user, rival->id, rival->user);
+			}
+			continue;
+		}
+		queue[k]->skipped_for = 0;
+
 		// a program file is sent only once a hasher has hashed it; until then FIFO waits and PRIORITY moves on
 		if (!hasher_ready(queue[k])) {
 			if (algo == ALGO_FIFO)

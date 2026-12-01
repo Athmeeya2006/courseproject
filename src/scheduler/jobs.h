@@ -20,6 +20,7 @@ struct job {
 	bool release_pending;
 	char diagnosis[128];
 	char wait_reason[128];
+	int skipped_for;
 	int group;
 	int *deps;
 	int dep_count;
