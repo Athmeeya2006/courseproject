@@ -11,6 +11,8 @@ int main(int argc, char *argv[]) {
 	// no ID until the scheduler registers us
 	log_set_tag("WORKER");
 	config_clamp(&cfg);
+	if (!jobs_init_user())
+		return 1;
 
 	// a closed scheduler socket must give us EPIPE, not kill the worker
 	signal(SIGPIPE, SIG_IGN);
@@ -26,9 +28,12 @@ int main(int argc, char *argv[]) {
 	}
 
 	for (;;) {
-		loop_run(fd);
+		bool leave = loop_run(fd, cfg.cores);
 
-		// todo (5): kill running jobs before registering again
+		// after a drain there are none left
+		jobs_kill_all();
+		if (leave)
+			return 0;
 		fd = conn_reconnect(&cfg);
 		if (fd < 0) {
 			log_line("Error: could not reach the scheduler after %d retries, giving up.", RECONNECT_RETRIES);

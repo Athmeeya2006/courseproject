@@ -62,8 +62,7 @@ bool conn_register(int fd, const struct config *cfg) {
 
 	log_set_tag("WORKER %u", id);
 	log_line("Registered successfully. ID: %u. Capacity: %d Cores, %dMB RAM, %d GPU.", id, cfg->cores, cfg->ram_mb, cfg->gpus);
-	// todo (4C): "Heartbeat active." once heartbeats are sent
-	log_line("Waiting for jobs...");
+	log_line("Heartbeat active. Waiting for jobs...");
 	return true;
 }
 
