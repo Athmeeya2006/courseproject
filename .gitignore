@@ -6,3 +6,8 @@ bin/
 *.o
 *.d
 cache/
+sample_test/*
+!sample_test/src
+!sample_test/Makefile
+!sample_test/README.md
+!sample_test/TEST.md
