@@ -63,7 +63,7 @@ static gid_t job_gid;
 // at startup, before any fork (getpwnam isn't safe in a child); false if we're root and nobody is missing
 bool jobs_init_user(void) {
 	if (geteuid() != 0) {
-		log_line("WARNING: not running as root, so jobs run as this user without privilege-dropping (no chown to nobody, no setuid). Start the worker with sudo to isolate them.");
+		log_line("WARNING: not running as root, so jobs run as this user without privilege-dropping (no chown to nobody, no setuid), and their process limit counts all of this user's processes. Start the worker with sudo to isolate them.");
 		return true;
 	}
 
@@ -77,6 +77,13 @@ bool jobs_init_user(void) {
 	drop_privileges = true;
 	log_line("Jobs will run as nobody (uid %u).", (unsigned)job_uid);
 	return true;
+}
+
+// the user the job's files belong to
+static uid_t job_owner(void) {
+	if (drop_privileges)
+		return job_uid;
+	return geteuid();
 }
 
 // in the child: the reason goes to the job's output.log, and 126 is the shell's "could not be started"
@@ -106,6 +113,9 @@ static bool chown_folder(void) {
 			ok = false;
 	}
 	closedir(d);
+	// a restored checkpoint is one folder down, and the job must own it to replace it (14)
+	if (lchown("checkpoint/state", job_uid, job_gid) < 0 && errno != ENOENT)
+		ok = false;
 	return ok;
 }
 
@@ -148,10 +158,20 @@ static void run_child(struct job *j, const char *dir, int out_fd, int sched_fd) 
 	if (!set_limit(RLIMIT_CPU, (rlim_t)j->time_s, true))
 		child_fail("cannot limit CPU time");
 	// a backstop above -ram: at exactly -ram, allocations would fail before the worker's memory check could see the job reach it
+#ifndef __APPLE__
+	// macOS refuses to lower RLIMIT_AS (and ignores it anyway); there the worker's resident-memory check alone enforces -ram
 	if (!set_limit(RLIMIT_AS, (rlim_t)j->ram_mb * JOB_AS_MULTIPLE * 1024 * 1024, false))
 		child_fail("cannot limit memory");
+#endif
+	// it counts every process of the user the job runs as: nobody has few, but without root that's us,
+	// with all our other programs, so there a job that forks may fail at once
 	if (!set_limit(RLIMIT_NPROC, JOB_MAX_PROCESSES, false))
 		child_fail("cannot limit processes");
+
+	char checkpoint_dir[96];
+	snprintf(checkpoint_dir, sizeof(checkpoint_dir), "%s/checkpoint", dir);
+	if (setenv("OSN_CHECKPOINT_DIR", checkpoint_dir, 1) < 0)
+		child_fail("cannot set OSN_CHECKPOINT_DIR");
 
 	char prog[NAME_MAX + 3];
 	snprintf(prog, sizeof(prog), "%s%s", j->transferred ? "./" : "", j->name);
@@ -198,12 +218,22 @@ static void send_output(int sched_fd, struct job *j) {
 	}
 }
 
+// a program that was still arriving: its half-written file in the cache folder is deleted
+static void drop_partial(struct job *j) {
+	if (!j->receiving)
+		return;
+	close(j->file_fd);
+	char temp[PATH_MAX];
+	cache_temp_path(j->id, temp, sizeof(temp));
+	unlink(temp);
+	j->receiving = false;
+}
+
 static void fail_job(int sched_fd, struct job *j, const char *reason) {
 	prompt_hide();
 	log_line("Error: job %d failed before it started: %s", j->id, reason);
 	send_done(sched_fd, j->id, false, reason, 0, 0, 0);
-	if (j->receiving)
-		close(j->file_fd);
+	drop_partial(j);
 	char dir[64];
 	snprintf(dir, sizeof(dir), "/tmp/osn_job_%d", j->id);
 	remove_tree(dir);
@@ -251,23 +281,57 @@ static bool start_job(struct job *j, int sched_fd) {
 	return true;
 }
 
+// the program is in the cache: the job gets its own copy in its folder (5A) and starts
+static void run_from_cache(int sched_fd, struct job *j, const char *cached) {
+	char path[PATH_MAX];
+	snprintf(path, sizeof(path), "/tmp/osn_job_%d/%s", j->id, j->name);
+	if (!cache_copy(cached, path)) {
+		fail_job(sched_fd, j, "The worker could not copy the program into the job folder");
+		return;
+	}
+	cache_touch(cached);
+	if (!start_job(j, sched_fd))
+		fail_job(sched_fd, j, "The worker could not start the job");
+}
+
+// the whole program has arrived in the cache folder; it's kept only if it matches its hash
 static void file_done(int sched_fd, struct job *j) {
 	prompt_hide();
 	close(j->file_fd);
 	j->receiving = false;
 
+	char temp[PATH_MAX];
+	cache_temp_path(j->id, temp, sizeof(temp));
 	BYTE digest[SHA256_BLOCK_SIZE];
 	char got[HASH_HEX_LEN + 1];
 	sha256_final(&j->sha, digest);
 	hash_hex(digest, got);
 	if (strcmp(got, j->hash) != 0) {
+		unlink(temp);
 		fail_job(sched_fd, j, "The program file arrived damaged");
 		return;
 	}
 
-	log_line("Job %d: received %s (%llu bytes, sha256 %.8s...)", j->id, j->name, (unsigned long long)j->size, j->hash);
-	if (!start_job(j, sched_fd))
-		fail_job(sched_fd, j, "The worker could not start the job");
+	char cached[PATH_MAX];
+	if (!cache_store(temp, j->hash, j->name, cached, sizeof(cached))) {
+		fail_job(sched_fd, j, "The worker could not save the program in its cache");
+		return;
+	}
+	log_line("Job %d: received %s (%llu bytes, sha256 %.8s...), saved in the cache", j->id, j->name, (unsigned long long)j->size, j->hash);
+	// the list goes after the eviction, so the scheduler never thinks we still have what was deleted
+	cache_evict(j->hash);
+	cache_send_list(sched_fd);
+	run_from_cache(sched_fd, j, cached);
+}
+
+static void send_cache_miss(int sched_fd, const struct job *j) {
+	struct buf b;
+
+	buf_init(&b);
+	buf_put_u32(&b, (uint32_t)j->id);
+	buf_put_str(&b, j->hash);
+	buf_send(sched_fd, MSG_CACHE_MISS, &b);
+	buf_free(&b);
 }
 
 // returns false if the payload doesn't parse
@@ -281,7 +345,7 @@ bool jobs_assign(int sched_fd, const uint8_t *payload, size_t len) {
 	reader_str(&r, name, sizeof(name));
 	reader_str(&r, hash, sizeof(hash));
 	uint64_t size = reader_u64(&r);
-	reader_u32(&r); // todo (13): whether we already have the file
+	uint32_t cached = reader_u32(&r);
 	uint32_t ram_mb = reader_u32(&r);
 	uint32_t time_s = reader_u32(&r);
 	// a '/' in the name would let the program land outside its job folder
@@ -310,8 +374,12 @@ bool jobs_assign(int sched_fd, const uint8_t *payload, size_t len) {
 	j->used = true;
 
 	char dir[64];
-	if (!make_job_dir(j->id, dir, sizeof(dir))) {
+	if (!make_job_dir(j->id, dir, sizeof(dir)) || !checkpoint_make_dir(j->id)) {
 		fail_job(sched_fd, j, "The worker could not create the job folder");
+		return true;
+	}
+	if (!checkpoint_place(j)) {
+		fail_job(sched_fd, j, "The worker could not restore the job's checkpoint");
 		return true;
 	}
 	if (hash[0] == '\0') {
@@ -320,18 +388,31 @@ bool jobs_assign(int sched_fd, const uint8_t *payload, size_t len) {
 		return true;
 	}
 
-	char path[PATH_MAX];
-	snprintf(path, sizeof(path), "%s/%s", dir, name);
-	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0755);
-	if (fd < 0) {
-		fail_job(sched_fd, j, "The worker could not save the program file");
-		return true;
-	}
 	j->transferred = true;
-	j->receiving = true;
-	j->file_fd = fd;
 	j->size = size;
 	strcpy(j->hash, hash);
+	if (cached) {
+		char path[PATH_MAX];
+		if (cache_find(hash, path, sizeof(path))) {
+			log_line("Job %d: %s found in the cache (sha256 %.8s...)", j->id, name, hash);
+			run_from_cache(sched_fd, j, path);
+			return true;
+		}
+		// the scheduler drops it from its list for us and sends the whole file; the job stays on this attempt
+		log_line("Job %d: %s (sha256 %.8s...) is no longer in the cache, asking for the file", j->id, name, hash);
+		send_cache_miss(sched_fd, j);
+	}
+
+	// it arrives in the cache folder, and file_done moves it into place once its hash matches
+	char temp[PATH_MAX];
+	cache_temp_path(j->id, temp, sizeof(temp));
+	int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (fd < 0) {
+		fail_job(sched_fd, j, "The worker could not save the program in its cache");
+		return true;
+	}
+	j->receiving = true;
+	j->file_fd = fd;
 	sha256_init(&j->sha);
 	if (size == 0)
 		file_done(sched_fd, j);
@@ -506,7 +587,15 @@ void jobs_check(int sched_fd) {
 			continue;
 
 		send_output(sched_fd, j);
+		checkpoint_send(sched_fd, j, job_owner());
 		check_limits(j);
+		if (j->migrating && j->sigkill_ms != 0 && now_ms() >= j->sigkill_ms) {
+			prompt_hide();
+			log_line("Job %d: still running %d s after SIGTERM, sending SIGKILL", j->id, MIGRATE_GRACE_MS / 1000);
+			kill(-j->pid, SIGKILL);
+			j->sigkill_ms = 0;
+			prompt_restore();
+		}
 
 		int status;
 		struct rusage ru;
@@ -526,6 +615,9 @@ void jobs_check(int sched_fd) {
 		if (r < 0) {
 			log_line("Error: lost track of job %d: %s", j->id, strerror(errno));
 			snprintf(diagnosis, sizeof(diagnosis), "The worker lost track of the job");
+		} else if (j->migrating) {
+			// even an exit 0 after the SIGTERM: it stopped because it was moved, not because it was done
+			snprintf(diagnosis, sizeof(diagnosis), "Migrated to another worker");
 		} else if (j->kill_reason[0] != '\0' && WIFSIGNALED(status)) {
 			snprintf(diagnosis, sizeof(diagnosis), "%s", j->kill_reason);
 		} else {
@@ -533,17 +625,24 @@ void jobs_check(int sched_fd) {
 		}
 
 		send_output(sched_fd, j);
-		send_done(sched_fd, j->id, completed, diagnosis, j->peak_kb, j->page_faults, j->cpu_ms);
-		if (completed)
-			log_line("Job %d RUNNING -> COMPLETED", j->id);
-		else
-			log_line("Job %d RUNNING -> FAILED (%s)", j->id, diagnosis);
+		// one it wrote since the last check, e.g. when it got SIGTERM; it arrives before JOB_DONE
+		checkpoint_send(sched_fd, j, job_owner());
 
+		// the folder goes before JOB_DONE: the scheduler may run the job again at once (a migrate,
+		// a requeue), maybe on another worker on this machine that needs the same /tmp/osn_job_<id>
 		close(j->log_fd);
 		char dir[64];
 		snprintf(dir, sizeof(dir), "/tmp/osn_job_%d", j->id);
 		if (!remove_tree(dir))
 			log_line("Error: cannot remove %s: %s", dir, strerror(errno));
+
+		send_done(sched_fd, j->id, completed, diagnosis, j->peak_kb, j->page_faults, j->cpu_ms);
+		if (completed)
+			log_line("Job %d RUNNING -> COMPLETED", j->id);
+		else if (j->migrating)
+			log_line("Job %d stopped for migration: killed and cleaned up.", j->id);
+		else
+			log_line("Job %d RUNNING -> FAILED (%s)", j->id, diagnosis);
 		j->used = false;
 		prompt_restore();
 	}
@@ -571,6 +670,15 @@ void jobs_put_usage(struct buf *b) {
 	}
 }
 
+// a job started from this cached program hasn't finished, so the program isn't evicted (13)
+bool jobs_using(const char *hash) {
+	for (int i = 0; i < WORKER_MAX_JOBS; i++) {
+		if (jobs[i].used && !jobs[i].receiving && strcmp(jobs[i].hash, hash) == 0)
+			return true;
+	}
+	return false;
+}
+
 // the jobs we still have to finish, including those whose program file is still arriving
 int jobs_active(void) {
 	int n = 0;
@@ -583,8 +691,7 @@ int jobs_active(void) {
 
 // kills and reaps the job (or drops its half-received program), deletes its folder and forgets it
 static void stop_job(struct job *j) {
-	if (j->receiving)
-		close(j->file_fd);
+	drop_partial(j);
 	// pid is 0 while the program file is still arriving, and kill(0, ...) would hit our whole process group
 	if (j->pid > 0) {
 		kill(-j->pid, SIGKILL);
@@ -621,7 +728,7 @@ bool jobs_kill(int sched_fd, const uint8_t *payload, size_t len) {
 	reader_init(&r, payload, len);
 	uint32_t id = reader_u32(&r);
 	uint32_t reason = reader_u32(&r);
-	if (r.failed || (reason != KILL_CANCEL && reason != KILL_PREEMPT))
+	if (r.failed || (reason != KILL_CANCEL && reason != KILL_PREEMPT && reason != KILL_REQUEUE && reason != KILL_MIGRATE))
 		return false;
 
 	struct job *j = NULL;
@@ -633,11 +740,36 @@ bool jobs_kill(int sched_fd, const uint8_t *payload, size_t len) {
 	if (j == NULL)
 		return true;
 
+	// migrate: SIGTERM gives it a chance to write a last checkpoint; jobs_check sends SIGKILL after
+	// MIGRATE_GRACE_MS if it's still running, and reports it once it's gone. Not needed before it started
+	if (reason == KILL_MIGRATE && j->pid > 0) {
+		if (!j->migrating) {
+			j->migrating = true;
+			j->sigkill_ms = now_ms() + MIGRATE_GRACE_MS;
+			kill(-j->pid, SIGTERM);
+			log_line("Job %u: migrating, sent SIGTERM (SIGKILL in %d s if it's still running)", id, MIGRATE_GRACE_MS / 1000);
+		}
+		return true;
+	}
+
 	const char *why = "Cancelled";
-	if (reason == KILL_PREEMPT)
+	const char *what = "cancelled";
+	if (reason == KILL_PREEMPT) {
 		why = "Preempted";
+		what = "preempted";
+	} else if (reason == KILL_REQUEUE) {
+		// only after a CACHE_MISS whose program the scheduler can't send any more
+		why = "Requeued";
+		what = "sent back to the queue";
+	} else if (reason == KILL_MIGRATE) {
+		why = "Migrated to another worker";
+		what = "migrated";
+	}
+	// a preempted job resumes from its last checkpoint, which may be newer than the last check
+	if (j->pid > 0)
+		checkpoint_send(sched_fd, j, job_owner());
 	stop_job(j);
-	log_line("Job %u %s: killed and cleaned up.", id, reason == KILL_PREEMPT ? "preempted" : "cancelled");
+	log_line("Job %u %s: killed and cleaned up.", id, what);
 	// confirms the kill, so the scheduler frees its cores and RAM
 	send_done(sched_fd, (int)id, false, why, j->peak_kb, j->page_faults, j->cpu_ms);
 	return true;

@@ -207,6 +207,8 @@ bool loop_run(int fd, int cores) {
 				ok = jobs_file(fd, payload, len);
 			else if (type == MSG_JOB_KILL)
 				ok = jobs_kill(fd, payload, len);
+			else if (type == MSG_CHECKPOINT_DATA)
+				ok = checkpoint_receive(payload, len);
 			else if (type == MSG_DRAIN_OK && draining)
 				drain_confirmed = true;
 			else

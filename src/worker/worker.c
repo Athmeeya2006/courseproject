@@ -13,6 +13,8 @@ int main(int argc, char *argv[]) {
 	config_clamp(&cfg);
 	if (!jobs_init_user())
 		return 1;
+	if (!cache_init())
+		return 1;
 
 	// a closed scheduler socket must give us EPIPE, not kill the worker
 	signal(SIGPIPE, SIG_IGN);

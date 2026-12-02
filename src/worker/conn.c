@@ -33,7 +33,7 @@ int conn_open(const struct config *cfg) {
 	return fd;
 }
 
-// sends our capacity; on success the log tag carries the ID the scheduler gave us
+// sends our capacity and the programs in our cache; on success the log tag carries the ID the scheduler gave us
 bool conn_register(int fd, const struct config *cfg) {
 	struct buf b;
 
@@ -41,6 +41,8 @@ bool conn_register(int fd, const struct config *cfg) {
 	buf_put_u32(&b, (uint32_t)cfg->cores);
 	buf_put_u32(&b, (uint32_t)cfg->ram_mb);
 	buf_put_u32(&b, (uint32_t)cfg->gpus);
+	// read from the folder each time, so after a restart or reconnect the scheduler learns what's still there
+	cache_put_hashes(&b);
 	int rc = buf_send(fd, MSG_REGISTER, &b);
 	buf_free(&b);
 	if (rc < 0)

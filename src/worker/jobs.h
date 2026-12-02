@@ -23,6 +23,9 @@ struct job {
 	uint64_t received;
 	SHA256_CTX sha;
 	char hash[HASH_HEX_LEN + 1];
+	long long checkpoint_mtime; // of the last state file sent, so each checkpoint goes once
+	bool migrating;             // migrate sent it SIGTERM; however it ends, it's reported as migrated
+	long sigkill_ms;            // when it gets SIGKILL if it's still running; 0 once sent
 };
 
 bool jobs_init_user(void);
@@ -33,6 +36,7 @@ void jobs_reap(void);
 void jobs_kill_all(void);
 bool jobs_kill(int sched_fd, const uint8_t *payload, size_t len);
 void jobs_put_usage(struct buf *b);
+bool jobs_using(const char *hash);
 int jobs_active(void);
 
 #endif
