@@ -54,7 +54,7 @@ BUILD := build
 # binaries are built here (the sources live in src/ to avoid a name clash).
 PROGS := scheduler client worker
 
-# lib/ holds third-party code (sha1 from Brad Conte's crypto-algorithms)
+# lib/ holds third-party code (sha256 from Brad Conte's crypto-algorithms)
 COMMON_SRCS := $(wildcard include/*.c) $(wildcard lib/*.c)
 COMMON_OBJS := $(COMMON_SRCS:%.c=$(BUILD)/%.o)
 

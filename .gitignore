@@ -11,3 +11,4 @@ sample_test/*
 !sample_test/Makefile
 !sample_test/README.md
 !sample_test/TEST.md
+!sample_test/commands
