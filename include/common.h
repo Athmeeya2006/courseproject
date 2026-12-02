@@ -43,6 +43,7 @@
 #define WORKER_MAX_JOBS    64   // jobs one worker runs at once
 #define WORKER_TICK_MS     500  // how often the worker checks on its jobs
 #define DRAIN_EXIT_WAIT_MS 2000 // a drained worker waits at most this long for the scheduler to close the connection
+#define MIGRATE_GRACE_MS   2000 // migrate: SIGTERM first, then SIGKILL this long after if the job is still running
 #define JOB_MAX_PROCESSES  64   // RLIMIT_NPROC for jobs; it counts every process of the user they run as
 #define JOB_AS_MULTIPLE    2    // RLIMIT_AS is this times -ram; the worker itself kills a job over -ram resident
 #define HEARTBEAT_MS       2000 // how often the worker sends a heartbeat
@@ -53,6 +54,9 @@
 #define OUTPUT_KEEP        (64 * 1024)
 #define BINARY_CHUNK_SIZE  (512 * 1024)    // a program file goes to the worker in pieces this big
 #define HASHERS_MAX        4               // processes the scheduler runs at once to hash program files
+#define CACHE_DIR          "cache"         // the worker's program cache, relative to where it runs; OSN_CACHE_DIR overrides it
+#define CACHE_SIZE_MB      512             // the most its programs may take together; OSN_CACHE_SIZE_MB overrides it
+#define CHECKPOINT_MAX     (64 * 1024)     // a job's checkpoint file; a bigger one isn't sent
 #define MSG_HEADER_SIZE    8               // u32 type + u32 length
 #define MSG_MAX_PAYLOAD    (1024u * 1024u) // bigger data, like binaries, goes in chunks
 
