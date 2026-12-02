@@ -3,21 +3,19 @@
 - [x] 2: Scheduler startup
 - [x] 2B: Worker startup
 - [ ] 2C: Scheduler discovery
-  - Not done: testing across machines on Linux and macOS
+  - Not done: testing across two machines on one network (it works with everything on one machine)
 - [x] 3: Client login
 - [x] 3: Client commands, submit flags and events
 - [x] 4A: Concurrency model
 - [x] 4B: Scheduling algorithms
 - [x] 4C: Heartbeats and fault tolerance
 - [x] 4D: Load-aware scheduling
-- [ ] 5A: Isolating and limiting a job
-  - Not done: trying the macOS memory check (and building the worker) on a Mac; everything else is done and tested on Linux
+- [x] 5A: Isolating and limiting a job
+  - Untested: starting the worker with sudo on a Mac (jobs as nobody); without sudo it's tested on macOS, and both ways on Linux
 - [x] 5B: Output capture
 - [x] 5C: Cancellation
 - [x] 5D: Live resource telemetry
-  - Untested: the macOS side (proc_listpgrppids, proc_pidinfo) needs a run on a Mac
 - [x] 5E: Crash diagnosis
-  - Later: migrate (14) must report its reason the same way when it is written; timeout, memory, cancel and preempt already do
 - [x] 6: Streaming logs
 - [x] 7: Logging
 - [x] 8: Job dependencies and groups
@@ -25,6 +23,5 @@
 - [x] 10: Preemptible jobs
 - [x] 11: Fair-share user quotas
 - [x] 12: Recurring (cron) jobs
-- [ ] 13: Executable caching
-  - Not done: the worker cache, preferring workers that have the program, the cache size limit (sending and hashing binaries is done)
-- [ ] 14: Checkpoints and live job migration
+- [x] 13: Executable caching
+- [x] 14: Checkpoints and live job migration
