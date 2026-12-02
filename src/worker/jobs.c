@@ -621,7 +621,7 @@ bool jobs_kill(int sched_fd, const uint8_t *payload, size_t len) {
 	reader_init(&r, payload, len);
 	uint32_t id = reader_u32(&r);
 	uint32_t reason = reader_u32(&r);
-	if (r.failed || reason != KILL_CANCEL)
+	if (r.failed || (reason != KILL_CANCEL && reason != KILL_PREEMPT))
 		return false;
 
 	struct job *j = NULL;
@@ -633,9 +633,12 @@ bool jobs_kill(int sched_fd, const uint8_t *payload, size_t len) {
 	if (j == NULL)
 		return true;
 
+	const char *why = "Cancelled";
+	if (reason == KILL_PREEMPT)
+		why = "Preempted";
 	stop_job(j);
-	log_line("Job %u cancelled: killed and cleaned up.", id);
+	log_line("Job %u %s: killed and cleaned up.", id, reason == KILL_PREEMPT ? "preempted" : "cancelled");
 	// confirms the kill, so the scheduler frees its cores and RAM
-	send_done(sched_fd, (int)id, false, "Cancelled", j->peak_kb, j->page_faults, j->cpu_ms);
+	send_done(sched_fd, (int)id, false, why, j->peak_kb, j->page_faults, j->cpu_ms);
 	return true;
 }
