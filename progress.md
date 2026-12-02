@@ -17,12 +17,12 @@
 - [x] 5D: Live resource telemetry
   - Untested: the macOS side (proc_listpgrppids, proc_pidinfo) needs a run on a Mac
 - [x] 5E: Crash diagnosis
-  - Later: preempt (10) and migrate (14) must report their reason the same way when they're written; timeout, memory and cancel already do
+  - Later: migrate (14) must report its reason the same way when it is written; timeout, memory, cancel and preempt already do
 - [x] 6: Streaming logs
 - [x] 7: Logging
 - [x] 8: Job dependencies and groups
 - [x] 9: Graceful worker draining
-- [ ] 10: Preemptible jobs
+- [x] 10: Preemptible jobs
 - [x] 11: Fair-share user quotas
 - [x] 12: Recurring (cron) jobs
 - [ ] 13: Executable caching
