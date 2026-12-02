@@ -34,6 +34,7 @@ enum msg_type {
 // why the scheduler wants a running job killed
 enum kill_reason {
 	KILL_CANCEL,
+	KILL_PREEMPT,
 };
 
 // the text of an OK reply to SUBMIT is just the new job ID, e.g. "7"
