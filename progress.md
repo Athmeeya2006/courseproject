@@ -24,7 +24,7 @@
 - [x] 9: Graceful worker draining
 - [ ] 10: Preemptible jobs
 - [x] 11: Fair-share user quotas
-- [ ] 12: Recurring (cron) jobs
+- [x] 12: Recurring (cron) jobs
 - [ ] 13: Executable caching
   - Not done: the worker cache, preferring workers that have the program, the cache size limit (sending and hashing binaries is done)
 - [ ] 14: Checkpoints and live job migration
