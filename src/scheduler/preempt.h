@@ -1,0 +1,11 @@
+#ifndef SCHEDULER_PREEMPT_H
+#define SCHEDULER_PREEMPT_H
+
+struct job;
+struct worker;
+
+bool preempt_held(struct job *j);
+bool preempt_for(struct job *j);
+void preempt_requeue(struct job *victim, struct worker *w);
+
+#endif

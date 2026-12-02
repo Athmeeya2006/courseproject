@@ -21,6 +21,9 @@ struct job {
 	char diagnosis[128];
 	char wait_reason[128];
 	int skipped_for;
+	bool preemptible;
+	int preempted_by;
+	int held_for;
 	int group;
 	int *deps;
 	int dep_count;

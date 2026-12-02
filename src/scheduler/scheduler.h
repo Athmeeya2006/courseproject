@@ -16,6 +16,7 @@
 #include "hasher.h"
 #include "jobs.h"
 #include "logs.h"
+#include "preempt.h"
 #include "responder.h"
 #include "schedule.h"
 #include "server.h"

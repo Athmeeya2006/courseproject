@@ -45,6 +45,7 @@ static void inject(struct cron *t) {
 	j->prio = t->prio;
 	j->gpus = t->gpus;
 	j->group = t->group;
+	j->preemptible = t->preemptible;
 	j->eff_prio = j->prio;
 	j->queued_ms = now_ms();
 	t->runs++;

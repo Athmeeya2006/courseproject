@@ -152,6 +152,10 @@ static void handle_job_done(struct conn *c, struct reader *r) {
 	}
 
 	transfer_stop(j);
+	if (!completed && j->preempted_by != 0) {
+		preempt_requeue(j, c->worker);
+		return;
+	}
 	worker_release(c->worker, j);
 	strcpy(j->diagnosis, diagnosis);
 	set_final_usage(j, peak_kb, page_faults, cpu_ms);

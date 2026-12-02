@@ -144,6 +144,8 @@ static void start_job(struct job *j, struct worker *w, const struct worker *runn
 
 	worker_take(w, j);
 	j->wait_reason[0] = '\0';
+	j->preempted_by = 0;
+	j->held_for = 0;
 	j->state = JOB_RUNNING;
 	j->worker_id = w->id;
 	j->attempts++;
@@ -243,6 +245,8 @@ static void schedule_pass(enum sched_algorithm algo) {
 
 	int total_cores = cluster_cores();
 	for (int k = 0; k < n; k++) {
+		if (preempt_held(queue[k]))
+			continue;
 		struct job *rival = quota_rival(queue[k], queue, n, total_cores);
 		if (rival != NULL) {
 			if (queue[k]->skipped_for != rival->id) {
@@ -264,6 +268,11 @@ static void schedule_pass(enum sched_algorithm algo) {
 		struct worker *w = choose_worker(queue[k], &runner_up);
 		if (w != NULL) {
 			start_job(queue[k], w, runner_up);
+			continue;
+		}
+		if (preempt_for(queue[k])) {
+			if (algo == ALGO_FIFO)
+				break;
 			continue;
 		}
 		log_wait(queue[k], algo);

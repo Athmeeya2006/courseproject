@@ -15,6 +15,7 @@ struct cron {
 	int gpus;
 	int group;
 	int every_s;
+	bool preemptible;
 	int runs;
 	long next_ms;
 };
