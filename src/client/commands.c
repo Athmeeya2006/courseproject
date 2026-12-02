@@ -16,7 +16,7 @@ static int split_words(char *line, char *words[], int max) {
 }
 
 static void submit_usage(void) {
-	printf("[Client] Usage: submit <binary> -cores <num> -ram <MB> -time <sec> -prio <%d-%d> [-gpu <num>] [-group <id>] [-depends-on <ids,gN>]\n", PRIO_HIGHEST, PRIO_LOWEST);
+	printf("[Client] Usage: submit <binary> -cores <num> -ram <MB> -time <sec> -prio <%d-%d> [-gpu <num>] [-group <id>] [-depends-on <ids,gN>] [-every <sec>]\n", PRIO_HIGHEST, PRIO_LOWEST);
 }
 
 // returns true if it sent the job
@@ -34,6 +34,7 @@ static bool send_submit(int fd, char *words[], int n) {
 	int gpus = 0;
 	int group = 0;
 	const char *depends = "";
+	int every = 0;
 	bool has_cores = false;
 	bool has_ram = false;
 	bool has_time = false;
@@ -65,6 +66,8 @@ static bool send_submit(int fd, char *words[], int n) {
 			ok = parse_int(val, 0, INT_MAX, &gpus);
 		} else if (strcmp(flag, "-group") == 0) {
 			ok = parse_int(val, 1, INT_MAX, &group);
+		} else if (strcmp(flag, "-every") == 0) {
+			ok = parse_int(val, 1, INT_MAX, &every);
 		} else if (strcmp(flag, "-depends-on") == 0) {
 			ok = strlen(val) < 1000;
 			depends = val;
@@ -80,6 +83,10 @@ static bool send_submit(int fd, char *words[], int n) {
 		}
 	}
 
+	if (every > 0 && depends[0] != '\0') {
+		printf("[Client] Error: -every can't be combined with -depends-on.\n");
+		return false;
+	}
 	if (!has_cores || !has_ram || !has_time || !has_prio) {
 		printf("[Client] Error: -cores, -ram, -time and -prio are required.\n");
 		submit_usage();
@@ -106,6 +113,7 @@ static bool send_submit(int fd, char *words[], int n) {
 	buf_put_u32(&b, (uint32_t)gpus);
 	buf_put_u32(&b, (uint32_t)group);
 	buf_put_str(&b, depends);
+	buf_put_u32(&b, (uint32_t)every);
 	if (b.failed) {
 		printf("[Client] Error: out of memory.\n");
 		buf_free(&b);
@@ -207,6 +215,19 @@ bool command_run(int fd, char *line, uint32_t *sent_type) {
 		*sent_type = MSG_CANCEL;
 		return send_job_id(fd, MSG_CANCEL, words, n);
 	}
+	if (strcmp(words[0], "crons") == 0) {
+		if (n != 1) {
+			printf("[Client] Usage: crons\n");
+			return false;
+		}
+		*sent_type = MSG_CRONS;
+		proto_send(fd, MSG_CRONS, NULL, 0);
+		return true;
+	}
+	if (strcmp(words[0], "cancel-cron") == 0) {
+		*sent_type = MSG_CANCEL_CRON;
+		return send_job_id(fd, MSG_CANCEL_CRON, words, n);
+	}
 	if (strcmp(words[0], "logs") == 0) {
 		*sent_type = MSG_LOGS;
 		return send_logs(fd, words, n);
@@ -225,6 +246,11 @@ void command_reply(uint32_t sent_type, uint32_t status, const uint8_t *text, siz
 		printf("[Client] %.*s\n", (int)len, (const char *)text);
 		return;
 	}
+	if (sent_type == MSG_SUBMIT && len > 5 && memcmp(text, "cron ", 5) == 0) {
+		printf("[Client] Recurring job registered.\n");
+		printf("[Client] Template ID assigned: %.*s\n", (int)len - 5, (const char *)text + 5);
+		return;
+	}
 	if (sent_type == MSG_SUBMIT) {
 		const char *space = memchr(text, ' ', len);
 		if (space == NULL) {
@@ -238,7 +264,7 @@ void command_reply(uint32_t sent_type, uint32_t status, const uint8_t *text, siz
 		printf("[Client] Job ID assigned: %.*s\n", id_len, (const char *)text);
 		return;
 	}
-	if (sent_type == MSG_CANCEL) {
+	if (sent_type == MSG_CANCEL || sent_type == MSG_CANCEL_CRON) {
 		printf("[Client] %.*s\n", (int)len, (const char *)text);
 		return;
 	}
