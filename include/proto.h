@@ -27,6 +27,8 @@ enum msg_type {
 	MSG_LOG_END,      // scheduler -> client: u32 job_id, u32 finished (1: the job ended, 0: stopped on request); one per follow
 	MSG_DRAIN,        // worker -> scheduler: empty; it takes no new jobs and leaves once its jobs are done (drain / Ctrl+C)
 	MSG_DRAIN_OK,     // scheduler -> worker: empty; every JOB_ASSIGN sent before it has already arrived
+	MSG_CRONS,
+	MSG_CANCEL_CRON,
 };
 
 // why the scheduler wants a running job killed
