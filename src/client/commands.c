@@ -132,7 +132,7 @@ static bool send_submit(int fd, char *words[], int n) {
 	return true;
 }
 
-// a command whose only argument is a job ID (status, cancel); returns true if it sent the request
+// a command whose only argument is a job ID (status, cancel, migrate); returns true if it sent the request
 static bool send_job_id(int fd, uint32_t type, char *words[], int n) {
 	int id;
 
@@ -222,6 +222,10 @@ bool command_run(int fd, char *line, uint32_t *sent_type) {
 		*sent_type = MSG_CANCEL;
 		return send_job_id(fd, MSG_CANCEL, words, n);
 	}
+	if (strcmp(words[0], "migrate") == 0) {
+		*sent_type = MSG_MIGRATE;
+		return send_job_id(fd, MSG_MIGRATE, words, n);
+	}
 	if (strcmp(words[0], "crons") == 0) {
 		if (n != 1) {
 			printf("[Client] Usage: crons\n");
@@ -271,7 +275,7 @@ void command_reply(uint32_t sent_type, uint32_t status, const uint8_t *text, siz
 		printf("[Client] Job ID assigned: %.*s\n", id_len, (const char *)text);
 		return;
 	}
-	if (sent_type == MSG_CANCEL || sent_type == MSG_CANCEL_CRON) {
+	if (sent_type == MSG_CANCEL || sent_type == MSG_CANCEL_CRON || sent_type == MSG_MIGRATE) {
 		printf("[Client] %.*s\n", (int)len, (const char *)text);
 		return;
 	}
