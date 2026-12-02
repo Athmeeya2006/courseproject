@@ -78,6 +78,7 @@ int main(int argc, char *argv[]) {
 
 		// before the pass, so jobs rescued from a DEAD worker are started again right away
 		workers_check_heartbeats();
+		crons_tick();
 		schedule_run_if_due(cfg.algorithm);
 	}
 

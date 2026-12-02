@@ -198,6 +198,10 @@ void handle_message(struct conn *c, uint32_t type, struct reader *r) {
 			cmd_status(c, r);
 		else if (type == MSG_CANCEL)
 			cmd_cancel(c, r);
+		else if (type == MSG_CRONS)
+			cmd_crons(c);
+		else if (type == MSG_CANCEL_CRON)
+			cmd_cancel_cron(c, r);
 		else if (type == MSG_LOGS)
 			cmd_logs(c, r);
 		else if (type == MSG_LOGS_STOP)

@@ -112,6 +112,37 @@ static bool submit_valid(const char *path, uint32_t cores, uint32_t ram_mb, uint
 	return true;
 }
 
+static void submit_cron(struct conn *c, const char *path, uint32_t cores, uint32_t ram_mb, uint32_t time_s, uint32_t prio, uint32_t gpus, uint32_t group, const char *depends, uint32_t every) {
+	if (depends[0] != '\0') {
+		send_reply_str(c, REPLY_ERROR, "-every can't be combined with -depends-on");
+		return;
+	}
+	if (every > INT_MAX / 1000) {
+		send_reply_str(c, REPLY_ERROR, "-every is too large");
+		return;
+	}
+	struct cron *t = cron_add();
+	if (t == NULL) {
+		send_reply_str(c, REPLY_ERROR, "the scheduler is out of memory");
+		return;
+	}
+	strcpy(t->user, c->user);
+	strcpy(t->path, path);
+	t->cores = (int)cores;
+	t->ram_mb = (int)ram_mb;
+	t->time_s = (int)time_s;
+	t->prio = (int)prio;
+	t->gpus = (int)gpus;
+	t->group = (int)group;
+	t->every_s = (int)every;
+	log_line("Cron %d registered by %s: %s every %ds", t->id, c->user, path, t->every_s);
+
+	char reply[32];
+	snprintf(reply, sizeof(reply), "cron %d", t->id);
+	send_reply_str(c, REPLY_OK, reply);
+	crons_tick();
+}
+
 void cmd_submit(struct conn *c, struct reader *r) {
 	char path[PATH_MAX];
 
@@ -124,6 +155,7 @@ void cmd_submit(struct conn *c, struct reader *r) {
 	uint32_t group = reader_u32(r);
 	char depends[1024];
 	reader_str(r, depends, sizeof(depends));
+	uint32_t every = reader_u32(r);
 	if (r->failed) {
 		log_line("Closing connection from client '%s': submit request doesn't parse", c->user);
 		conn_close(c);
@@ -139,6 +171,10 @@ void cmd_submit(struct conn *c, struct reader *r) {
 
 	if (group > INT_MAX) {
 		send_reply_str(c, REPLY_ERROR, "-group is too large");
+		return;
+	}
+	if (every > 0) {
+		submit_cron(c, path, cores, ram_mb, time_s, prio, gpus, group, depends, every);
 		return;
 	}
 	int *deps = NULL;
