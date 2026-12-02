@@ -16,7 +16,7 @@ static int split_words(char *line, char *words[], int max) {
 }
 
 static void submit_usage(void) {
-	printf("[Client] Usage: submit <binary> -cores <num> -ram <MB> -time <sec> -prio <%d-%d> [-gpu <num>] [-group <id>] [-depends-on <ids,gN>] [-every <sec>]\n", PRIO_HIGHEST, PRIO_LOWEST);
+	printf("[Client] Usage: submit <binary> -cores <num> -ram <MB> -time <sec> -prio <%d-%d> [-gpu <num>] [-group <id>] [-depends-on <ids,gN>] [-every <sec>] [-preemptible]\n", PRIO_HIGHEST, PRIO_LOWEST);
 }
 
 // returns true if it sent the job
@@ -35,6 +35,7 @@ static bool send_submit(int fd, char *words[], int n) {
 	int group = 0;
 	const char *depends = "";
 	int every = 0;
+	bool preemptible = false;
 	bool has_cores = false;
 	bool has_ram = false;
 	bool has_time = false;
@@ -44,6 +45,11 @@ static bool send_submit(int fd, char *words[], int n) {
 		const char *flag = words[i];
 		bool ok;
 
+		if (strcmp(flag, "-preemptible") == 0) {
+			preemptible = true;
+			i--;
+			continue;
+		}
 		if (i + 1 >= n) {
 			printf("[Client] Error: %s needs a value.\n", flag);
 			return false;
@@ -114,6 +120,7 @@ static bool send_submit(int fd, char *words[], int n) {
 	buf_put_u32(&b, (uint32_t)group);
 	buf_put_str(&b, depends);
 	buf_put_u32(&b, (uint32_t)every);
+	buf_put_u32(&b, preemptible);
 	if (b.failed) {
 		printf("[Client] Error: out of memory.\n");
 		buf_free(&b);
