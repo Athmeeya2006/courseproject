@@ -185,6 +185,12 @@ void hasher_read(const struct pollfd *pfds, int n) {
 	}
 }
 
+// the file still has the size and modification time it had when it was hashed
+bool hasher_unchanged(const struct job *j) {
+	struct stat st;
+	return stat(j->path, &st) == 0 && (uint64_t)st.st_size == j->size && st.st_mtime == j->mtime;
+}
+
 // a PATH command is always ready; a program file once it's hashed and unchanged since
 bool hasher_ready(struct job *j) {
 	if (strchr(j->path, '/') == NULL)
@@ -192,8 +198,7 @@ bool hasher_ready(struct job *j) {
 	if (j->hash[0] == '\0')
 		return false;
 
-	struct stat st;
-	if (stat(j->path, &st) == 0 && (uint64_t)st.st_size == j->size && st.st_mtime == j->mtime)
+	if (hasher_unchanged(j))
 		return true;
 	// a file that's gone fails when the hasher can't open it
 	log_line("Job %d: %s changed since it was hashed, hashing it again", j->id, j->path);

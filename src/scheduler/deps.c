@@ -158,8 +158,7 @@ void deps_job_ended(const struct job *done) {
 			snprintf(w->diagnosis, sizeof(w->diagnosis), "Dependency Job %d %s", done->id, job_state_name(done->state));
 			log_line("Job %d WAITING -> CANCELLED (dependency Job %d %s)", w->id, done->id, job_state_name(done->state));
 			conn_event(w->user, "Job %d WAITING -> CANCELLED (dependency Job %d %s).", w->id, done->id, job_state_name(done->state));
-			logs_job_ended(w);
-			deps_job_ended(w);
+			job_ended(w);
 		} else if (all_completed(w)) {
 			w->state = JOB_QUEUED;
 			w->queued_ms = now_ms();

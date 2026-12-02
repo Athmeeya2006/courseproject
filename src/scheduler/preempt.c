@@ -11,6 +11,40 @@ bool preempt_held(struct job *j) {
 	return false;
 }
 
+// the job the worker's room is kept for, while that job is still waiting to start
+static struct job *keeper(const struct worker *w) {
+	if (w->kept_for == 0)
+		return NULL;
+	struct job *p = job_find(w->kept_for);
+	if (p == NULL || p->state != JOB_QUEUED)
+		return NULL;
+	return p;
+}
+
+// room kept for a job that has since started, ended or been cancelled is free again
+void preempt_new_pass(void) {
+	for (int i = 0; i < MAX_WORKERS; i++) {
+		struct worker *w = &workers[i];
+		w->kept_active = false;
+		if (keeper(w) == NULL)
+			w->kept_for = 0;
+	}
+}
+
+// from here on in this pass, the room kept for j stays its own
+void preempt_reached(const struct job *j) {
+	for (int i = 0; i < MAX_WORKERS; i++) {
+		if (workers[i].kept_for == j->id)
+			workers[i].kept_active = true;
+	}
+}
+
+// the worker's room is kept for a job that came before j in this pass. Jobs before that job in
+// the order (older, or aged to priority 1) still come first, so FIFO never waits on itself
+bool preempt_kept_from(const struct worker *w, const struct job *j) {
+	return w->kept_active && w->kept_for != j->id && keeper(w) != NULL;
+}
+
 static bool in_flight(const struct job *j) {
 	for (int id = 1; id <= jobs_total(); id++) {
 		struct job *o = job_find(id);
@@ -44,7 +78,7 @@ static int pick_victims(const struct worker *w, const struct job *j, struct job 
 	int n = 0;
 	for (int id = 1; id <= jobs_total() && n < max; id++) {
 		struct job *o = job_find(id);
-		if (o->state != JOB_RUNNING || o->worker_id != w->id || !o->preemptible || o->preempted_by != 0)
+		if (o->state != JOB_RUNNING || o->worker_id != w->id || !o->preemptible || o->preempted_by != 0 || o->migrating)
 			continue;
 		int k = n;
 		while (k > 0 && victim_first(o, victims[k - 1])) {
@@ -84,6 +118,9 @@ bool preempt_for(struct job *j) {
 		struct worker *w = &workers[i];
 		if (!w->used || w->state != WORKER_ALIVE || w->conn == NULL)
 			continue;
+		// its room is already promised to another priority 1 job
+		if (w->kept_for != j->id && keeper(w) != NULL)
+			continue;
 		struct job *victims[WORKER_MAX_JOBS];
 		int n = pick_victims(w, j, victims, WORKER_MAX_JOBS);
 		if (n <= 0 || (best_n != -1 && n >= best_n))
@@ -95,7 +132,9 @@ bool preempt_for(struct job *j) {
 	if (best_w == NULL)
 		return false;
 
-	log_line("Job %d (prio %d) -> Worker %d: preempting %d job%s to make room", j->id, j->prio, best_w->id, best_n, best_n == 1 ? "" : "s");
+	log_line("Job %d (prio %d) -> Worker %d: preempting %d job%s to make room; the room is kept for it until it starts", j->id, j->prio, best_w->id, best_n, best_n == 1 ? "" : "s");
+	best_w->kept_for = j->id;
+	best_w->kept_active = true;
 	for (int i = 0; i < best_n; i++) {
 		struct job *v = best[i];
 		v->preempted_by = j->id;

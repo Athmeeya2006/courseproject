@@ -25,6 +25,33 @@ void transfer_stop(struct job *j) {
 	j->sending = false;
 }
 
+// CACHE_MISS: the worker no longer has the program we told it it had, and waits for the whole file.
+// The job stays RUNNING on the same attempt
+void transfer_resend(struct job *j, struct worker *w) {
+	char err[128];
+	if (hasher_unchanged(j) && transfer_open(j, err, sizeof(err))) {
+		log_line("Job %d: %s is no longer cached on Worker %d, sending it (%llu bytes, sha256 %.8s...)", j->id, j->path, w->id, (unsigned long long)j->size, j->hash);
+		return;
+	}
+	// what we have now isn't what was hashed; once the worker drops the job, it's hashed again in the queue
+	log_line("Job %d: %s is no longer cached on Worker %d, and it changed or can't be read since it was hashed; stopping the job", j->id, j->path, w->id);
+	j->resend_failed = true;
+	worker_kill_job(w, j->id, KILL_REQUEUE);
+}
+
+// the worker dropped the job transfer_resend couldn't send; it goes back to the queue without losing an attempt
+void transfer_requeue(struct job *j, struct worker *w) {
+	worker_release(w, j);
+	j->state = JOB_QUEUED;
+	j->attempts--;
+	j->queued_ms = now_ms() - j->waited_ms;
+	j->worker_id = 0;
+	j->resend_failed = false;
+	log_line("Job %d RUNNING -> QUEUED (its program changed or can't be read, so Worker %d couldn't get it again; attempt not counted)", j->id, w->id);
+	conn_event(j->user, "Job %d moved back to QUEUED: its program changed or can't be read since it was submitted.", j->id);
+	schedule_soon();
+}
+
 static void send_chunk(struct job *j, struct worker *w) {
 	static uint8_t chunk[BINARY_CHUNK_SIZE];
 

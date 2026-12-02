@@ -56,6 +56,12 @@ void job_fail(struct job *j, const char *reason) {
 	snprintf(j->diagnosis, sizeof(j->diagnosis), "%s", reason);
 	log_line("Job %d QUEUED -> FAILED (%s)", j->id, reason);
 	conn_event(j->user, "Job %d FAILED. Reason: %s.", j->id, reason);
+	job_ended(j);
+}
+
+// the job reached a final state: nobody will resume it, so its checkpoint's bytes go
+void job_ended(struct job *j) {
+	buf_free(&j->checkpoint);
 	logs_job_ended(j);
 	deps_job_ended(j);
 }
@@ -100,13 +106,14 @@ void jobs_rescue(int worker_id) {
 			continue;
 
 		transfer_stop(j);
+		// a migration that never got its JOB_DONE: the worker died, so this counts as a lost attempt
+		j->migrating = false;
 		if (j->attempts >= MAX_ATTEMPTS) {
 			j->state = JOB_FAILED_PERMANENT;
 			snprintf(j->diagnosis, sizeof(j->diagnosis), "Its worker died on all %d attempts", MAX_ATTEMPTS);
 			log_line("Job %d RUNNING -> LOST -> FAILED_PERMANENT (attempt %d of %d)", j->id, j->attempts, MAX_ATTEMPTS);
 			conn_event(j->user, "Job %d FAILED_PERMANENT. Reason: %s.", j->id, j->diagnosis);
-			logs_job_ended(j);
-			deps_job_ended(j);
+			job_ended(j);
 			continue;
 		}
 

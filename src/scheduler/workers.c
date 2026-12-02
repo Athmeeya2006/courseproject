@@ -23,6 +23,8 @@ struct worker *worker_add(struct conn *c, int cores, int ram_mb, int gpus) {
 	if (w == NULL)
 		return NULL;
 
+	// a reused record still holds the cache list of the worker it belonged to
+	free(w->cached);
 	memset(w, 0, sizeof(*w));
 	w->used = true;
 	w->id = next_id;
@@ -137,6 +139,52 @@ bool worker_kill_job(struct worker *w, int job_id, enum kill_reason reason) {
 	bool ok = !b.failed && conn_send(w->conn, MSG_JOB_KILL, b.data, b.len);
 	buf_free(&b);
 	return ok;
+}
+
+// u32 count, then each hash as a str; it replaces what we knew. False if it doesn't parse
+bool worker_read_cached(struct worker *w, struct reader *r) {
+	uint32_t count = reader_u32(r);
+	// each hash takes 4 + HASH_HEX_LEN bytes, so a count the payload can't hold is wrong
+	if (r->failed || count > (r->len - r->pos) / (4 + HASH_HEX_LEN))
+		return false;
+
+	free(w->cached);
+	w->cached = NULL;
+	w->cached_count = 0;
+	if (count == 0)
+		return true;
+	w->cached = malloc(count * sizeof(*w->cached));
+	if (w->cached == NULL) {
+		// knowing none of them only costs sending those programs again
+		log_line("Error: out of memory keeping the cache list of worker %d", w->id);
+		return true;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		if (!reader_str(r, w->cached[i], sizeof(w->cached[i])) || strlen(w->cached[i]) != HASH_HEX_LEN)
+			return false;
+		w->cached_count++;
+	}
+	return true;
+}
+
+bool worker_has_program(const struct worker *w, const char *hash) {
+	for (int i = 0; i < w->cached_count; i++) {
+		if (strcmp(w->cached[i], hash) == 0)
+			return true;
+	}
+	return false;
+}
+
+// its CACHE_MISS: the file is gone, so jobs that need it get the whole file
+void worker_forget_program(struct worker *w, const char *hash) {
+	for (int i = 0; i < w->cached_count; i++) {
+		if (strcmp(w->cached[i], hash) == 0) {
+			w->cached_count--;
+			// the last one fills the gap; memmove, since it may be the same entry
+			memmove(w->cached[i], w->cached[w->cached_count], sizeof(w->cached[i]));
+			return;
+		}
+	}
 }
 
 struct worker *worker_find(int id) {

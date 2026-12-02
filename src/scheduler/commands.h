@@ -12,5 +12,6 @@ void cmd_nodes(struct conn *c);
 void cmd_submit(struct conn *c, struct reader *r);
 void cmd_status(struct conn *c, struct reader *r);
 void cmd_cancel(struct conn *c, struct reader *r);
+void cmd_migrate(struct conn *c, struct reader *r);
 
 #endif

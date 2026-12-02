@@ -224,8 +224,7 @@ void cmd_submit(struct conn *c, struct reader *r) {
 	} else if (j->state == JOB_CANCELLED) {
 		log_line("Job %d SUBMITTED by %s -> CANCELLED (%s)", j->id, j->user, j->diagnosis);
 		snprintf(reply, sizeof(reply), "%d CANCELLED: %s", j->id, j->diagnosis);
-		logs_job_ended(j);
-		deps_job_ended(j);
+		job_ended(j);
 	} else {
 		log_line("Job %d SUBMITTED by %s", j->id, j->user);
 		snprintf(reply, sizeof(reply), "%d", j->id);
@@ -283,6 +282,9 @@ void cmd_status(struct conn *c, struct reader *r) {
 		text_add(&text, " - CPU Time: %llu.%llus\n", (unsigned long long)(j->cpu_ms / 1000), (unsigned long long)(j->cpu_ms % 1000 / 100));
 	}
 
+	if (j->checkpoint_seq > 0)
+		text_add(&text, " - Checkpoint: #%d, %zu bytes, saved %lds ago\n", j->checkpoint_seq, j->checkpoint_size, (now_ms() - j->checkpoint_ms) / 1000);
+
 	if (j->worker_id == 0)
 		text_add(&text, "[Job %d] Assigned to: None", j->id);
 	else
@@ -326,12 +328,53 @@ void cmd_cancel(struct conn *c, struct reader *r) {
 	j->state = JOB_CANCELLED;
 	snprintf(j->diagnosis, sizeof(j->diagnosis), "Cancelled (requested by %s)", c->user);
 	conn_event(j->user, "Job %d %s -> CANCELLED (requested by %s).", j->id, was, c->user);
-	logs_job_ended(j);
-	deps_job_ended(j);
+	job_ended(j);
 	// a cancelled QUEUED job may have been holding up the queue
 	schedule_soon();
 
 	snprintf(text, sizeof(text), "Job %d cancelled.", j->id);
+	send_reply_str(c, REPLY_OK, text);
+}
+
+// only the job's owner may move it; it resumes from its latest checkpoint, or restarts without one
+void cmd_migrate(struct conn *c, struct reader *r) {
+	uint32_t id = reader_u32(r);
+	if (r->failed) {
+		log_line("Closing connection from client '%s': migrate request doesn't parse", c->user);
+		conn_close(c);
+		return;
+	}
+
+	struct job *j = own_job(c, id);
+	if (j == NULL)
+		return;
+	char text[128];
+	if (j->state != JOB_RUNNING) {
+		snprintf(text, sizeof(text), "job %d isn't RUNNING (it is %s), so it can't be migrated", j->id, job_state_name(j->state));
+		send_reply_str(c, REPLY_ERROR, text);
+		return;
+	}
+	// a kill is already on its way: an earlier migrate, a preemption, or a program that can't be sent again
+	if (j->migrating || j->preempted_by != 0 || j->resend_failed) {
+		snprintf(text, sizeof(text), "job %d is already being stopped on Worker %d", j->id, j->worker_id);
+		send_reply_str(c, REPLY_ERROR, text);
+		return;
+	}
+	struct worker *w = worker_find(j->worker_id);
+	if (w == NULL || !worker_kill_job(w, j->id, KILL_MIGRATE)) {
+		snprintf(text, sizeof(text), "cannot reach Worker %d to stop job %d", j->worker_id, j->id);
+		send_reply_str(c, REPLY_ERROR, text);
+		return;
+	}
+
+	transfer_stop(j);
+	j->migrating = true;
+	j->migrated_from = w->id;
+	log_line("Job %d: migrating off Worker %d (requested by %s): SIGTERM, then SIGKILL after %d s", j->id, w->id, c->user, MIGRATE_GRACE_MS / 1000);
+	if (j->checkpoint_seq > 0)
+		snprintf(text, sizeof(text), "Migrating Job %d off Worker %d. It will resume from checkpoint #%d.", j->id, w->id, j->checkpoint_seq);
+	else
+		snprintf(text, sizeof(text), "Migrating Job %d off Worker %d. It will restart from the beginning (no checkpoint yet).", j->id, w->id);
 	send_reply_str(c, REPLY_OK, text);
 }
 
